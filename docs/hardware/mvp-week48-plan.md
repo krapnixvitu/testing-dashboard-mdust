@@ -431,6 +431,10 @@ Bitrate 500 kbit/s expected.
 > **Status (19 Nov):** everything below except item 14 has been received.
 >
 > **28 Nov:** the Pi box hardware (items 15–23) is not bought yet, except the two tapes.
+>
+> **29 Nov:** the team room has none of these screws (M4 and larger only). Order items 15,
+> 16, 18 (8 mm) and 19 from Electrokit, all in stock on 29 Nov, and get the Pi's 14 mm
+> screws from Bauhaus or cut down a 16 (item 18).
 
 Prices from Electrokit on 13 Nov 2026, incl. VAT. Electrokit states 1–3 weekdays
 delivery: **an order placed tonight or this weekend ships Monday 16 Nov and should
@@ -497,18 +501,20 @@ changes a length, this list follows the model.
 | 15 | M2.5 screws, pan head: 8 mm and 10 mm | 4 × 8 mm, 2 × 10 mm | 8 mm: the CAN HAT's 4 holes. 10 mm: the pass-through board's clamp, 2 screws driven from outside through the cable wall. | Electrokit, [M2.5×8](https://www.electrokit.com/skruv-ph-m2.5x8) and [M2.5×10](https://www.electrokit.com/skruv-ph-m2.5x10) |
 | 16 | M2 screws, pan head, 6 mm | 4 | The buck's 4 holes (they are too small for M2.5). | Electrokit, [M2×6](https://www.electrokit.com/skruv-ph-m2x6) |
 | 17 | Brass heat-set inserts, M2.5 and M2 | A pack of each | Metal threads in the posts, for a box that is opened often. Fitted with a soldering iron; practise on a scrap print. Electrokit has [M2.5](https://www.electrokit.com/en/threaded-insert-m2.5-l-5.3mm-brass) (stock not checked; no M2 seen). Ask Mousa or the team first. Tell the CAD side which ones are bought: their length sets the hole depth. | **Not for week 48:** the next version. |
-| 18 | M2.5 screws, countersunk (flat head): 8 mm and 14 mm | 4 × 8 mm, 2 × 14 mm | 8 mm: the lid's 4 screws. 14 mm: the Pi, 2 screws up through the box floor into the Joy-it case, in place of two of the case's own. **The Pi's must be 14 mm:** a 16 mm reaches 1 mm past where the case's own screws end, a 12 mm grips 2.2 mm less, and the model's build stops on either. | 8 mm: Electrokit, [M2.5×8 countersunk](https://www.electrokit.com/skruv-ph-m2.5x8-forsankt). 14 mm: **not at Electrokit** (6, 8 and 10 mm only). Bauhaus lists an [M2.5×14, pack of 10](https://www.bauhaus.se/maskinskruv-suki-m2-5x14mm-10st-frp), but its page calls the head both cylinder and countersunk: check it is countersunk before buying. |
+| 18 | M2.5 screws, countersunk (flat head): 8 mm and 14 mm | 4 × 8 mm, 2 × 14 mm | 8 mm: the lid's 4 screws. 14 mm: the Pi, 2 screws up through the box floor into the Joy-it case, in place of two of the case's own. **The Pi's must be 12.7 to 14.2 mm overall:** a 16 mm reaches 1.8 mm past where the case's own screws end, a 12 mm grips 2.2 mm less, and the model's build stops on either. An M2.5×16 countersunk cut down to 14 does: run a nut on first, cut, file the end, and unscrew the nut to clean the thread. | 8 mm: Electrokit, [M2.5×8 countersunk](https://www.electrokit.com/skruv-ph-m2.5x8-forsankt). 14 mm: **not at Electrokit** (6, 8 and 10 mm only). Bauhaus has [Suki M2,5×14, pack of 20](https://www.bauhaus.se/maskinskruv-suki-m2-5x14mm-20st-frp) (art. 1434716, 29.95 kr), countersunk with a slotted head (DIN 963, per the same item on bauhaus.dk); pick the store on the page to see its stock. **Not the pack of 10 with the same name** (art. 1434723): by its EAN that one is a DIN 84 cheese head. To cut down: RS (Elfa Distrelec) has [M2.5×16 countersunk, DIN 965](https://se.rs-online.com/web/p/machine-screws/1795678), 100 for about 137 kr plus 119 kr shipping. Checked 29 Nov. |
 | 19 | M2.5 washers | 2 | Under the clamp screws' heads. | Electrokit, [M2.5 washer](https://www.electrokit.com/bricka-m2.5) |
-| 20 | M3 screws for the box's 4 ears | 4 | Hold the box to Mousa's mount. | Length set by Mousa's mount: buy when he says. |
+| 20 | M3 screws for the box's 4 ears | 4 | Hold the box to Mousa's mount. The ears could take M4, which the team room has, with a small change to the model, if Mousa agrees. | Length set by Mousa's mount: buy when he says. Hornbach has M3 in 6 to 30 mm, pan and countersunk, sold loose in its stores. |
 | 21 | Cable ties, at most 4 mm wide and 1.5 mm thick | 8 | Every tie slot in the box is sized for that: strain relief outside the cable wall, the USB-C lead on the floor, the jumper wires. The common 2.5 mm and 3.6 mm wide ties fit. | The team room, else Biltema (item 13) |
 | 22 | Kapton tape | A roll | Holds each end's jumper housings together as one block, the spare jumper length to the bundle, and the optional C2 ground wire flat on the pass-through board. Not PVC electrical tape: its glue softens in a warm box and the tape creeps and unwinds. | **On hand** (Juan) |
 | 23 | 3M VHB LSE-110WF double-sided foam tape | A 30 × 19 mm piece | Holds the WAGO to the box floor. Not a rubber-adhesive foam tape in its place: those soften in heat. | **On hand** (Juan) |
 
 Electrokit sells these screws one at a time, with a minimum of 20 to 25 of each, at well
 under 1 SEK apiece: items 15, 16, 18 (8 mm) and 19 come to about 70 SEK in one order, so
-the spares come free. **Hornbach is not a good bet for these sizes:** its online range,
-checked 28 Nov, has one M2.5 screw (a 16 mm cheese head) and no countersunk screw below
-M3. Check the team room first, and ask in the store before counting on it.
+the spares come free. **Hornbach has none of the sizes inside the box:** its online range,
+checked 28 and 29 Nov, has no M2 screw, one M2.5 screw (a 16 mm cheese head) and no
+countersunk screw below M3. On 29 Nov Bauhaus had no M2×6 or M2.5×8, and its M2.5×10 is
+a cheese head; Biltema's machine screws start at M4; Kjell & Company's screw kits have M2
+and M2.5 only in 12 and 19 mm.
 
 ### Not ordering
 
