@@ -77,7 +77,7 @@ Development keyboard controls are tabulated in `docs/ui-layout.md`.
 | `src/VehicleData.h/.cpp` | The `QObject` QML binds to. All telemetry as `Q_PROPERTY`, derived values, bus watchdog. |
 | `src/WaveSculptorDecoder.h/.cpp` | Pure function: CAN ID + 8 bytes → `DecodedFrame`. No Qt, no sockets, which is what makes it testable on Windows. |
 | `src/BmsDecoder.h/.cpp` | Same shape for the Lithium Balance BMS: extended IDs `0x100`–`0x102`, big-endian payloads. |
-| `src/BmsLimits.h` | ESS thresholds and alert bits. **All limits are unset (NaN) until the cell datasheet exists**, so no ESS alert can fire; `essLimitsConfigured` reports that. |
+| `src/BmsLimits.h` | ESS thresholds and alert bits. **All limits are unset (NaN) until the BMS Operational Limits are exported**, so no ESS alert can fire; `essLimitsConfigured` reports that. |
 | `src/SocketCanReader.h/.cpp` | Raw CAN socket, kernel filter, `QSocketNotifier`. Linux only. |
 | `src/VehicleSimulator.h/.cpp` | Timer-driven synthetic drive cycle. All platforms. |
 
