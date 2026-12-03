@@ -311,18 +311,20 @@ Run the dashboard against it:
 ./build/SolarDashboard --can-interface vcan0
 ```
 
-It shows no data and a red CAN dot, because nothing is transmitting yet. That's
-expected. In a second terminal (SSH is handy here), send a frame:
+It shows `--` everywhere and a red CAN dot, because nothing is transmitting yet. That's
+expected. In a second terminal (SSH is handy here), send a frame five times a second,
+the way the motor controller does:
 
 ```bash
 # ID 0x402 is Bus Measurement: bus voltage, then bus current
 # bytes 0-3 = 120.0 V, bytes 4-7 = 10.0 A, little-endian floats
-cansend vcan0 402#0000F04200002041
+while true; do cansend vcan0 402#0000F04200002041; sleep 0.2; done
 ```
 
-**Success looks like:** bus voltage reads 120 V, current 10 A, power 1200 W, and
-the CAN dot turns green. Stop sending and the dot returns to red after about
-half a second — that is the watchdog noticing the bus went quiet.
+**Success looks like:** the voltage reads 120 V, the CAN and MOTOR dots turn green, and
+POWER reads 1200 W within 10 s (it is a 10 s average). Press Ctrl+C: within a second the
+MOTOR dot turns red and the left card goes back to `--` — the motor controller's own
+watchdog. A single `cansend` without the loop only shows for that one second.
 
 Reading that frame: `402` is the ID, `#` separates, then 8 bytes of hex. The
 numbers are IEEE-754 floats stored least-significant-byte-first, which is why
@@ -339,10 +341,46 @@ filter and the big-endian decoder short of a real pack:
 cansend vcan0 00000100#90888E9400000000
 ```
 
-**Success looks like:** `PACK DELTA V` reads `0.050 V` and the BMS dot leaves grey. If the
-readouts stay `--`, the kernel filter is wrong. If the numbers are wrong, the byte mapping
-is. Stop sending and the pack readouts blank after about 3 s — the BMS has its own,
-slower staleness timer than the CAN dot.
+**Success looks like:** the BMS dot leaves grey (the cell voltages themselves are on the
+debug screen; the race screen no longer shows them). If the dot stays grey, the kernel
+filter is wrong. If the numbers are wrong, the byte mapping is. Stop sending and the
+BMS readouts blank after about 3 s — the BMS has its own, slower staleness timer than
+the CAN dot.
+
+The **VCU** is the third check, and the one that exercises **short frames**: `VCUState`
+is 6 bytes and `VCUPedalState` 7, which the reader used to drop. Send each in a loop
+(`while true; do …; sleep 0.1; done`), one at a time, and watch the screen. Layouts are
+the canbus repo's `json/messages.json`; all little endian.
+
+```bash
+# VCUState 0x604 (6 bytes): direction, mode, state, speed limit, cruise target (2)
+cansend vcan0 604#010301000000    # Forward, one-pedal mode, Running  -> D lit
+cansend vcan0 604#000300000000    # Neutral, one-pedal mode, Startup  -> N lit
+cansend vcan0 604#FF0301000000    # Reverse (-1)                      -> R lit
+
+# VCUPedalState 0x600 (7 bytes): accelerator, brake, regen as uint16 x 0.0001, flags
+# 0x1388 = 5000 = 50 %; flags 0x04 = ACCELERATOR_OK. Shows in Drive only.
+cansend vcan0 600#88130000000004  # pedal bar marker at 50 %
+
+# VCUError 0x603 (8 bytes): error_code, active_faults, warning_code (uint16 each),
+# refused_request, refusal_reason
+cansend vcan0 603#0000000000000000  # no faults, no warnings      -> VCU dot green
+cansend vcan0 603#0000000020000000  # WAIT_NEUTRAL warning        -> VCU dot amber
+cansend vcan0 603#0002000200000000  # PEDAL_SENSOR fault latched  -> "PEDAL SENSOR FAULT", red
+cansend vcan0 603#0000000000000101  # gear change refused, moving -> amber "GEAR CHANGE REFUSED"
+```
+
+With no motor-controller frames the speed is unknown and the dashboard counts the car as
+stopped, so the fault shows as the **full-screen takeover**. Add a speed frame to the
+motor-controller loop — `cansend vcan0 403#0000000000002041` is 10 m/s, 36 km/h (bytes
+4-7, a little-endian float) — and it shows as the red banner instead, the way it would
+while driving.
+
+**Success looks like:** each line does what its comment says. Stop sending and within a
+second the VCU dot turns red, the gear letters all dim, the pedal bar hides and any VCU
+alert clears. If nothing reacts at all, the filter or the short-frame handling is
+wrong; `candump vcan0` will still show the frames, because `candump` has its own
+unfiltered socket.
 
 > `vcan0` vanishes on reboot. Re-run the three commands when you need it again.
 
@@ -437,8 +475,12 @@ A **crystal** is the small silver component that gives the chip its clock. The
 MCP2515 derives all CAN bit timing from it, so Linux must be told its exact
 frequency or every calculated bit time will be wrong.
 
-Read the marking on the metal can: `8.000` means 8 MHz, `16.000` means 16 MHz.
-This value goes into the overlay below.
+Read the marking on the metal can: `8.000` means 8 MHz, `12.000` means 12 MHz,
+`16.000` means 16 MHz. This value goes into the overlay below.
+
+**The MVP's Waveshare RS485 CAN HAT (D07) is normally 12 MHz** -- boards made before
+August 2019 have 8 MHz. The example below was written for the hand-modified module
+(8 MHz); do not copy its number for the HAT without reading the can.
 
 A wrong value does not produce an error. It produces a wrong actual bitrate,
 and the symptom is silence or corrupt frames. This is the single most common
@@ -475,7 +517,10 @@ dtoverlay=mcp2515-can0,oscillator=8000000,interrupt=25
 - **`dtoverlay=mcp2515-can0`** loads the overlay for an MCP2515, presented to
   Linux as an interface named `can0`.
 - **`oscillator=`** is the crystal frequency from the previous section. Change
-  `8000000` to `16000000` if yours is a 16 MHz crystal.
+  `8000000` to `12000000` or `16000000` to match yours. For the Waveshare HAT with a
+  12 MHz crystal the whole line is
+  `dtoverlay=mcp2515-can0,oscillator=12000000,interrupt=25,spimaxfrequency=2000000`
+  (`hardware/mvp-week48-plan.md` §4).
 - **`interrupt=`** is the GPIO number the module's `INT` pin is wired to. It must
   match your wiring — 25 matches the table above.
 

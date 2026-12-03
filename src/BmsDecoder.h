@@ -52,13 +52,16 @@ struct DecodedFrame {
     float stateOfCharge = 0.0f;   // %, 0-100
 };
 
+// Every frame the dashboard consumes is 8 bytes.
+constexpr uint8_t kFrameLength = 8;
+
 // Decodes one Lithium Balance broadcast frame.
 //
 // Pure: depends only on its arguments, touches no I/O, holds no state. `data`
-// must point to at least 8 bytes. `canId` is the 29-bit identifier with
-// CAN_EFF_FLAG already stripped. Identifiers the dashboard does not consume
-// return FrameKind::Unknown.
-DecodedFrame decode(uint32_t canId, const uint8_t *data);
+// must point to `dlc` bytes. `canId` is the 29-bit identifier with
+// CAN_EFF_FLAG already stripped. Frames shorter than 8 bytes, and identifiers
+// the dashboard does not consume, return FrameKind::Unknown.
+DecodedFrame decode(uint32_t canId, const uint8_t *data, uint8_t dlc);
 
 // True when `canId` is one of the broadcast identifiers this decoder consumes.
 bool isBmsFrame(uint32_t canId);

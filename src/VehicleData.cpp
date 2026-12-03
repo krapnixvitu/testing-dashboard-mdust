@@ -1,6 +1,7 @@
 #include "VehicleData.h"
 
 #include "BmsLimits.h"
+#include "VcuOnePedal.h"
 
 #include <cmath>
 
@@ -8,6 +9,22 @@ namespace {
 
 // No frame for this long and the bus is considered dead.
 constexpr int kWatchdogTimeoutMs = 500;
+
+// The motor controller broadcasts its fast frames every 200 ms, so a second
+// without one is five missed in a row. The VCU declares it lost after 4 s and
+// faults; the dashboard says so sooner.
+constexpr int kMotorWatchdogTimeoutMs = 1000;
+
+// The VCU sends its status frames every 100 ms: ten missed in a row.
+constexpr int kVcuWatchdogTimeoutMs = 1000;
+
+// GPS frames come from the logger at about 1 Hz; tolerate two missed.
+constexpr int kGpsWatchdogTimeoutMs = 3000;
+
+// The VCU shows a refused request for 1 s (10 frames). That is too short to
+// read at a glance while driving, so the dashboard keeps it this much longer
+// after the last frame carrying it: about 3 s on screen in all.
+constexpr int kRefusalHoldMs = 2000;
 
 // The BMS broadcasts far more slowly than the motor controller -- 900 to
 // 1100 ms for the frames we decode -- so it gets its own, much longer window.
@@ -28,8 +45,15 @@ constexpr qreal kEfficiencyMinSpeedKmh = 5.0;
 // Matches the smoothing MockBackend.qml used, so the readout behaves the same.
 constexpr qreal kEfficiencySmoothing = 0.05;
 
+// NaN-aware. NaN is how this class says "unknown", and every comparison with
+// NaN is false -- so a plain |a - b| > eps would report NaN as equal to
+// everything, and a value could never become unknown or stop being unknown.
 bool differs(qreal a, qreal b)
 {
+    const bool aNan = std::isnan(a);
+    const bool bNan = std::isnan(b);
+    if (aNan || bNan)
+        return aNan != bNan;
     return std::fabs(a - b) > 1e-9;
 }
 
@@ -41,6 +65,22 @@ VehicleData::VehicleData(QObject *parent)
     m_watchdog.setSingleShot(true);
     m_watchdog.setInterval(kWatchdogTimeoutMs);
     connect(&m_watchdog, &QTimer::timeout, this, &VehicleData::onWatchdogTimeout);
+
+    m_motorWatchdog.setSingleShot(true);
+    m_motorWatchdog.setInterval(kMotorWatchdogTimeoutMs);
+    connect(&m_motorWatchdog, &QTimer::timeout, this, &VehicleData::onMotorWatchdogTimeout);
+
+    m_vcuWatchdog.setSingleShot(true);
+    m_vcuWatchdog.setInterval(kVcuWatchdogTimeoutMs);
+    connect(&m_vcuWatchdog, &QTimer::timeout, this, &VehicleData::onVcuWatchdogTimeout);
+
+    m_vcuRefusalHold.setSingleShot(true);
+    m_vcuRefusalHold.setInterval(kRefusalHoldMs);
+    connect(&m_vcuRefusalHold, &QTimer::timeout, this, [this] { setVcuRefusal(0, 0); });
+
+    m_gpsWatchdog.setSingleShot(true);
+    m_gpsWatchdog.setInterval(kGpsWatchdogTimeoutMs);
+    connect(&m_gpsWatchdog, &QTimer::timeout, this, &VehicleData::onGpsWatchdogTimeout);
 
     m_bmsWatchdog.setSingleShot(true);
     m_bmsWatchdog.setInterval(kBmsWatchdogTimeoutMs);
@@ -60,10 +100,11 @@ void VehicleData::publishAveragedPower()
     // A mean of the window, not a sample of its final instant. A snapshot could
     // catch a transient spike and hold it on screen for ten seconds, showing a
     // figure that never represented the drive.
-    if (m_powerSamples <= 0)
-        return;
-
-    const qreal mean = m_powerSum / m_powerSamples;
+    //
+    // A window with no samples is unknown, not "the same as last time": if
+    // the motor controller went quiet, holding the old mean would leave a
+    // plausible number on screen indefinitely.
+    const qreal mean = m_powerSamples > 0 ? m_powerSum / m_powerSamples : kUnknown;
     m_powerSum = 0.0;
     m_powerSamples = 0;
 
@@ -82,6 +123,7 @@ bool VehicleData::essLimitsConfigured() const
 
 void VehicleData::recomputeDerived()
 {
+    // NaN while either input is unknown, which is the right answer.
     const qreal power = m_busVoltage * m_busCurrent;
     if (differs(power, m_netPower)) {
         m_netPower = power;
@@ -91,14 +133,25 @@ void VehicleData::recomputeDerived()
     // Feed the 10 s mean. Every recompute counts, so the average is over
     // samples rather than over time -- close enough while frames arrive at a
     // steady 200 ms, and it needs no timestamps.
-    m_powerSum += power;
-    ++m_powerSamples;
+    //
+    // Only finite samples: one NaN would make the whole window's mean NaN.
+    if (std::isfinite(power)) {
+        m_powerSum += power;
+        ++m_powerSamples;
+    }
 
     // Rolling average of Wh/km. Bus-side, not pack-side: this is what the
     // controller draws, and excludes aux loads and solar input.
-    if (m_vehicleSpeed > kEfficiencyMinSpeedKmh) {
+    //
+    // Never fed a non-finite value: exponential smoothing never forgets, so a
+    // single NaN would freeze the readout at "--" for the rest of the day. The
+    // comparison against the speed is false for NaN, which covers that input.
+    if (m_vehicleSpeed > kEfficiencyMinSpeedKmh && std::isfinite(m_netPower)) {
         const qreal instant = m_netPower / m_vehicleSpeed;
-        const qreal next = m_efficiency + (instant - m_efficiency) * kEfficiencySmoothing;
+        // Unknown before the first sample; smoothing then starts from 0, as
+        // it always has, and the readout shows "--" until it rises above it.
+        const qreal from = std::isfinite(m_efficiency) ? m_efficiency : 0.0;
+        const qreal next = from + (instant - from) * kEfficiencySmoothing;
         if (differs(next, m_efficiency)) {
             m_efficiency = next;
             emit efficiencyChanged();
@@ -117,6 +170,29 @@ void VehicleData::recomputeDerived()
 
     if (m_vehicleStopped != wasStopped)
         emit vehicleStoppedChanged();
+
+    recomputePedalZones();
+}
+
+// The VCU's one-pedal zones at the current motor speed. Its own function, not
+// part of recomputeDerived's body, because motorValid changing must update it
+// too, and calling recomputeDerived from there would feed an extra sample into
+// the power average.
+void VehicleData::recomputePedalZones()
+{
+    qreal regenEnd = kUnknown;
+    qreal coastEnd = kUnknown;
+    if (m_motorValid) {
+        const vcu::onepedal::Zones zones = vcu::onepedal::zonesAtRpm(m_motorRpm);
+        regenEnd = zones.regenEnd * 100.0;
+        coastEnd = zones.coastEnd * 100.0;
+    }
+
+    if (differs(m_pedalRegenEnd, regenEnd) || differs(m_pedalCoastEnd, coastEnd)) {
+        m_pedalRegenEnd = regenEnd;
+        m_pedalCoastEnd = coastEnd;
+        emit pedalZonesChanged();
+    }
 }
 
 // ── CAN watchdog ─────────────────────────────────────────────────────────
@@ -141,6 +217,141 @@ void VehicleData::setCanHealthy(bool v)
         return;
     m_canHealthy = v;
     emit canHealthyChanged();
+}
+
+void VehicleData::setDeviceStatus(DeviceStatus &field, DeviceStatus v,
+                                  void (VehicleData::*changed)())
+{
+    if (field == v)
+        return;
+    field = v;
+    emit (this->*changed)();
+}
+
+// ── Motor controller liveness ────────────────────────────────────────────
+
+void VehicleData::petMotorWatchdog()
+{
+    if (m_simulated)
+        return;
+
+    m_motorEverHeard = true;
+    setMotorValid(true);
+    setDeviceStatus(m_motorStatus, DeviceStatus::Healthy, &VehicleData::motorStatusChanged);
+    m_motorWatchdog.start();
+}
+
+void VehicleData::onMotorWatchdogTimeout()
+{
+    // The last readings stay in their properties for the debug screen, but
+    // motorValid going false is what blanks them on the race screen.
+    setMotorValid(false);
+    setDeviceStatus(m_motorStatus, DeviceStatus::Fault, &VehicleData::motorStatusChanged);
+}
+
+void VehicleData::setMotorValid(bool v)
+{
+    if (m_motorValid == v)
+        return;
+    m_motorValid = v;
+    emit motorValidChanged();
+    recomputePedalZones();
+}
+
+// ── VCU liveness ─────────────────────────────────────────────────────────
+
+void VehicleData::petVcuWatchdog()
+{
+    if (m_simulated)
+        return;
+
+    m_vcuAlive = true;
+    m_vcuEverHeard = true;
+    m_vcuWatchdog.start();
+}
+
+void VehicleData::onVcuWatchdogTimeout()
+{
+    // Gear and pedal are the VCU's to report. With the VCU silent they are
+    // unknown, not "whatever it said last". Its fault and warning codes too:
+    // a stale fault would keep a critical alert up naming a cause nobody is
+    // reporting any more. The red VCU dot says what is actually known.
+    m_vcuAlive = false;
+    applyDriveMode(QString());
+    setPedalValid(false);
+    setOnePedalActive(false);
+    setVcuState(-1);
+    setVcuCodes(0, 0);
+    m_vcuRefusalHold.stop();
+    setVcuRefusal(0, 0);
+    recomputeVcuStatus();
+}
+
+void VehicleData::setVcuCodes(int errorCode, int warningCode)
+{
+    if (m_vcuErrorCode != errorCode) {
+        m_vcuErrorCode = errorCode;
+        emit vcuErrorCodeChanged();
+    }
+    if (m_vcuWarningCode != warningCode) {
+        m_vcuWarningCode = warningCode;
+        emit vcuWarningCodeChanged();
+    }
+}
+
+void VehicleData::setVcuRefusal(int request, int reason)
+{
+    if (m_vcuRefusedRequest == request && m_vcuRefusalReason == reason)
+        return;
+    m_vcuRefusedRequest = request;
+    m_vcuRefusalReason = reason;
+    emit vcuRefusalChanged();
+}
+
+void VehicleData::recomputeVcuStatus()
+{
+    if (m_simulated)
+        return;
+
+    DeviceStatus status;
+    if (!m_vcuAlive)
+        status = m_vcuEverHeard ? DeviceStatus::Fault : DeviceStatus::Unknown;
+    else if (m_vcuErrorCode != 0 || m_vcuState == vcu::kStateFault)
+        // A latched fault means the VCU is commanding zero current.
+        status = DeviceStatus::Fault;
+    else if ((m_vcuWarningCode & vcu::kWarningsForStatus) != 0)
+        // Alive, but holding the car until something happens. See
+        // kWarningsForStatus for which warnings count and why.
+        status = DeviceStatus::Warning;
+    else
+        status = DeviceStatus::Healthy;
+
+    setDeviceStatus(m_vcuStatus, status, &VehicleData::vcuStatusChanged);
+}
+
+// ── GPS liveness ─────────────────────────────────────────────────────────
+
+void VehicleData::noteGpsFrame()
+{
+    petWatchdog();
+    if (m_simulated)
+        return;
+
+    m_gpsEverHeard = true;
+    setDeviceStatus(m_gpsStatus, DeviceStatus::Healthy, &VehicleData::gpsStatusChanged);
+    m_gpsWatchdog.start();
+}
+
+void VehicleData::onGpsWatchdogTimeout()
+{
+    setDeviceStatus(m_gpsStatus,
+                    m_gpsEverHeard ? DeviceStatus::Fault : DeviceStatus::Unknown,
+                    &VehicleData::gpsStatusChanged);
+}
+
+void VehicleData::noteBusFrame()
+{
+    petWatchdog();
 }
 
 // ── BMS staleness ────────────────────────────────────────────────────────
@@ -271,6 +482,10 @@ void VehicleData::applyDecodedBmsFrame(const bms::DecodedFrame &frame)
 void VehicleData::applyDecodedFrame(const ws22::DecodedFrame &frame)
 {
     petWatchdog();
+    // Every frame in the controller's range, decoded or not: an Unknown kind
+    // here is a short frame or one the dashboard does not consume, and either
+    // still proves the controller is talking.
+    petMotorWatchdog();
 
     switch (frame.kind) {
     case ws22::FrameKind::Status:
@@ -342,6 +557,108 @@ void VehicleData::applyDecodedFrame(const ws22::DecodedFrame &frame)
     }
 }
 
+// ── VCU ingest ───────────────────────────────────────────────────────────
+
+void VehicleData::applyDecodedVcuFrame(const vcu::DecodedFrame &frame)
+{
+    petWatchdog();
+
+    // VCUConfig, DashboardRegen and VCUPedalCommand share the block but are
+    // requests TO the VCU from other nodes. They prove the bus is alive and
+    // nothing about the VCU.
+    if (!frame.fromVcu)
+        return;
+
+    petVcuWatchdog();
+
+    switch (frame.kind) {
+    case vcu::FrameKind::PedalState:
+        setPedalValid((frame.pedalFlags & vcu::AcceleratorOk) != 0);
+        applyPedalPercent(frame.accelerator * 100.0);
+        break;
+
+    case vcu::FrameKind::Error:
+        // Retired v1 bits are dropped here, once: the spec says they never
+        // mean anything again, so nothing downstream should have to know.
+        setVcuCodes(frame.errorCode & ~vcu::kRetiredFaultBits, frame.warningCode);
+        // A refusal is shown from the first frame carrying it until
+        // kRefusalHoldMs after the last. NONE frames do not clear it early;
+        // the hold timer does.
+        if (frame.refusedRequest != vcu::RequestNone) {
+            setVcuRefusal(frame.refusedRequest, frame.refusalReason);
+            m_vcuRefusalHold.start();
+        }
+        break;
+
+    case vcu::FrameKind::State:
+        // Gear is owned by the VCU. Anything outside the three defined values
+        // is shown as unknown rather than guessed at.
+        switch (frame.direction) {
+        case vcu::kDirectionForward: applyDriveMode(QStringLiteral("D")); break;
+        case vcu::kDirectionNeutral: applyDriveMode(QStringLiteral("N")); break;
+        case vcu::kDirectionReverse: applyDriveMode(QStringLiteral("R")); break;
+        default:                     applyDriveMode(QString());           break;
+        }
+        setOnePedalActive(frame.mode == vcu::kModeOnePedal);
+        setVcuState(frame.state);
+        break;
+
+    case vcu::FrameKind::Unknown:
+        break;
+    }
+
+    recomputeVcuStatus();
+}
+
+void VehicleData::applyDriveMode(const QString &v)
+{
+    if (m_driveMode == v)
+        return;
+    m_driveMode = v;
+    emit driveModeChanged();
+}
+
+void VehicleData::applyPedalPercent(qreal percent)
+{
+    // Clamped rather than trusted: a value outside 0-100 would push the bar's
+    // marker outside its track with no visible complaint.
+    if (!std::isfinite(percent))
+        percent = 0.0;
+    else if (percent < 0.0)
+        percent = 0.0;
+    else if (percent > 100.0)
+        percent = 100.0;
+
+    if (differs(m_pedalPercent, percent)) {
+        m_pedalPercent = percent;
+        emit pedalPercentChanged();
+    }
+}
+
+void VehicleData::setPedalValid(bool v)
+{
+    if (m_pedalValid == v)
+        return;
+    m_pedalValid = v;
+    emit pedalValidChanged();
+}
+
+void VehicleData::setOnePedalActive(bool v)
+{
+    if (m_onePedalActive == v)
+        return;
+    m_onePedalActive = v;
+    emit onePedalActiveChanged();
+}
+
+void VehicleData::setVcuState(int v)
+{
+    if (m_vcuState == v)
+        return;
+    m_vcuState = v;
+    emit vcuStateChanged();
+}
+
 // ── Source mode ──────────────────────────────────────────────────────────
 
 void VehicleData::setSimulated(bool v)
@@ -362,7 +679,21 @@ void VehicleData::setSimulated(bool v)
     if (v) {
         m_watchdog.stop();
         setCanHealthy(true);
+        m_motorWatchdog.stop();
+        m_vcuWatchdog.stop();
+        m_gpsWatchdog.stop();
     }
+
+    // The simulator stands in for the motor controller and for the VCU's gear
+    // and pedal, so both read as present. GPS and telemetry are not simulated
+    // and stay grey.
+    setMotorValid(v);
+    setDeviceStatus(m_motorStatus, v ? DeviceStatus::Healthy : DeviceStatus::Unknown,
+                    &VehicleData::motorStatusChanged);
+    setDeviceStatus(m_vcuStatus, v ? DeviceStatus::Healthy : DeviceStatus::Unknown,
+                    &VehicleData::vcuStatusChanged);
+    setPedalValid(v);
+    setOnePedalActive(v);
 }
 
 // ── Simulator ingest ─────────────────────────────────────────────────────
@@ -472,18 +803,7 @@ void VehicleData::setSimulatedCells(qreal cellVoltageMin, qreal cellVoltageMax,
 
 void VehicleData::setSimulatedPedal(qreal percent)
 {
-    // Clamped rather than trusted. The simulator derives this from the drive
-    // cycle, and a value outside 0-100 would push the bar's marker outside its
-    // track with no visible complaint.
-    if (percent < 0.0)
-        percent = 0.0;
-    else if (percent > 100.0)
-        percent = 100.0;
-
-    if (differs(m_pedalPercent, percent)) {
-        m_pedalPercent = percent;
-        emit pedalPercentChanged();
-    }
+    applyPedalPercent(percent);
 }
 
 // ── Writable from QML ────────────────────────────────────────────────────
@@ -531,22 +851,6 @@ void VehicleData::setDriveMode(const QString &v)
         return;
     m_driveMode = v;
     emit driveModeChanged();
-}
-
-void VehicleData::setLapModeActive(bool v)
-{
-    if (m_lapModeActive == v)
-        return;
-    m_lapModeActive = v;
-    emit lapModeActiveChanged();
-}
-
-void VehicleData::setTargetDeltaTime(qreal v)
-{
-    if (!differs(m_targetDeltaTime, v))
-        return;
-    m_targetDeltaTime = v;
-    emit targetDeltaTimeChanged();
 }
 
 void VehicleData::setDebugWarningActive(bool v)

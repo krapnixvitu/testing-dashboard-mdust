@@ -9,6 +9,16 @@ Item {
     property real heatsinkTemp: 38.0   // °C
     property real dspBoardTemp: 32.0   // °C
     property int limitFlags: 0x0000    // 16-bit limit flags
+    // Bind to backend.motorValid. While the motor controller is silent the
+    // motor temperature reads "--" with a grey dot, not its last value.
+    // Defaults true so a parent that does not bind it keeps its old behaviour.
+    property bool motorValid: true
+    // Where the motor dot turns amber and red, in degC. The race screen binds
+    // these to its alert thresholds (warn 70, critical 80, following the
+    // VCU's 80 C cut-out) so the dot and the banner change together. The
+    // defaults are the old 80/100, kept for any parent that does not bind them.
+    property real motorWarnAt: 80.0
+    property real motorCriticalAt: 100.0
 
     // BMS-sourced. Inert until a BMS is identified and decoded.
     property real packTemp: 0.0        // °C
@@ -62,7 +72,8 @@ Item {
             uiScale: root.uiScale
             label: "MOTOR"
             value: root.motorTemp
-            dotColor: root._tempColor(root.motorTemp, 80, 100)
+            valid: root.motorValid && isFinite(root.motorTemp)
+            dotColor: root._tempColor(root.motorTemp, root.motorWarnAt, root.motorCriticalAt)
             textColor: root.textColor
         }
 

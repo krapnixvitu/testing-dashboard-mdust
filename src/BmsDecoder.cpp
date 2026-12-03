@@ -51,10 +51,11 @@ bool isBmsFrame(uint32_t canId)
         || canId == kIdCellTemps;
 }
 
-DecodedFrame decode(uint32_t canId, const uint8_t *data)
+DecodedFrame decode(uint32_t canId, const uint8_t *data, uint8_t dlc)
 {
     DecodedFrame out;
-    if (!data)
+    // All three frames are 8 bytes; a shorter one is not decoded.
+    if (!data || dlc < kFrameLength)
         return out;
 
     switch (canId) {

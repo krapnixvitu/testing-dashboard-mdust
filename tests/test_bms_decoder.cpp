@@ -42,7 +42,7 @@ void testCellVoltages()
     //   36500 counts = 3650.0 mV = 3.650 V, 36500 = 0x8E94
     // Bytes 4-7 are CELL_V_AVG and PACK_V_SUM_OF_CELLS, which must be ignored.
     const uint8_t bytes[8] = { 0x90, 0x88, 0x8E, 0x94, 0xFF, 0xFF, 0xFF, 0xFF };
-    const bms::DecodedFrame f = bms::decode(bms::kIdCellVoltages, bytes);
+    const bms::DecodedFrame f = bms::decode(bms::kIdCellVoltages, bytes, 8);
 
     check(f.kind == bms::FrameKind::CellVoltages, "kind is CellVoltages");
     check(near(f.cellVoltageMax, 3.700), "highest cell = 3.700 V");
@@ -58,7 +58,7 @@ void testPackCurrentDischarging()
     // Bytes 0-3 hold PACK_I_SHUNT and must not be read: a decoder that took
     // the wrong half would report 0xFFFFFFFF here, i.e. about -0.00001 A.
     const uint8_t bytes[8] = { 0xFF, 0xFF, 0xFF, 0xFF, 0x00, 0x16, 0xE3, 0x60 };
-    const bms::DecodedFrame f = bms::decode(bms::kIdPackCurrent, bytes);
+    const bms::DecodedFrame f = bms::decode(bms::kIdPackCurrent, bytes, 8);
 
     check(f.kind == bms::FrameKind::PackCurrent, "kind is PackCurrent");
     check(near(f.packCurrent, 15.0, 1e-3), "pack current = 15.0 A");
@@ -70,7 +70,7 @@ void testPackCurrentCharging()
 
     // -1500000 counts = -15.0 A. Two's complement of 0x0016E360 is 0xFFE91CA0.
     const uint8_t bytes[8] = { 0x00, 0x00, 0x00, 0x00, 0xFF, 0xE9, 0x1C, 0xA0 };
-    const bms::DecodedFrame f = bms::decode(bms::kIdPackCurrent, bytes);
+    const bms::DecodedFrame f = bms::decode(bms::kIdPackCurrent, bytes, 8);
 
     check(near(f.packCurrent, -15.0, 1e-3), "charging current = -15.0 A");
 }
@@ -86,7 +86,7 @@ void testCellTemperatures()
     // Byte 6 is CELL_T_AVG and bytes 2-3 the signed internal SoC; both must be
     // ignored. Distinct values there catch an off-by-one in the byte mapping.
     const uint8_t bytes[8] = { 0x21, 0x66, 0xFF, 0xFF, 0x00, 18, 99, 42 };
-    const bms::DecodedFrame f = bms::decode(bms::kIdCellTemps, bytes);
+    const bms::DecodedFrame f = bms::decode(bms::kIdCellTemps, bytes, 8);
 
     check(f.kind == bms::FrameKind::CellTemps, "kind is CellTemps");
     check(near(f.cellTempMax, 42.0), "hottest cell = 42 degC");
@@ -101,7 +101,7 @@ void testSubZeroTemperatures()
     // The under-temperature rule needs negative readings to survive decoding.
     // -5 as int8 is 0xFB, -12 is 0xF4.
     const uint8_t bytes[8] = { 0, 0, 0, 0, 0, 0xF4, 0, 0xFB };
-    const bms::DecodedFrame f = bms::decode(bms::kIdCellTemps, bytes);
+    const bms::DecodedFrame f = bms::decode(bms::kIdCellTemps, bytes, 8);
 
     check(near(f.cellTempMax, -5.0), "hottest cell = -5 degC");
     check(near(f.cellTempMin, -12.0), "coldest cell = -12 degC");
@@ -115,13 +115,13 @@ void testUnknownIdsAreIgnored()
 
     // 0x103 and 0x104 are real BMS frames carrying uptime counters, but the
     // dashboard has no use for them.
-    check(bms::decode(0x103, bytes).kind == bms::FrameKind::Unknown, "0x103 ignored");
-    check(bms::decode(0x104, bytes).kind == bms::FrameKind::Unknown, "0x104 ignored");
+    check(bms::decode(0x103, bytes, 8).kind == bms::FrameKind::Unknown, "0x103 ignored");
+    check(bms::decode(0x104, bytes, 8).kind == bms::FrameKind::Unknown, "0x104 ignored");
 
     // A WaveSculptor identifier must never decode as a BMS frame. These arrive
     // as standard frames and the reader routes on format, but a decoder that
     // accepted them would make that routing bug invisible.
-    check(bms::decode(0x402, bytes).kind == bms::FrameKind::Unknown, "0x402 is not a BMS frame");
+    check(bms::decode(0x402, bytes, 8).kind == bms::FrameKind::Unknown, "0x402 is not a BMS frame");
 
     check(bms::isBmsFrame(bms::kIdCellVoltages), "0x100 is a BMS frame");
     check(bms::isBmsFrame(bms::kIdCellTemps), "0x102 is a BMS frame");
@@ -132,8 +132,21 @@ void testNullPayload()
 {
     std::printf("A null payload does not dereference\n");
 
-    check(bms::decode(bms::kIdCellVoltages, nullptr).kind == bms::FrameKind::Unknown,
+    check(bms::decode(bms::kIdCellVoltages, nullptr, 8).kind == bms::FrameKind::Unknown,
           "null data returns Unknown");
+}
+
+void testShortFrameNotDecoded()
+{
+    std::printf("A short frame is not decoded\n");
+
+    // The bytes past a short frame's end are not part of it; decoding them
+    // would show a stale number as a live one.
+    const uint8_t bytes[8] = {0x90, 0x88, 0x8E, 0x94, 0, 0, 0, 0};
+    check(bms::decode(bms::kIdCellVoltages, bytes, 7).kind == bms::FrameKind::Unknown,
+          "DLC 7 cell voltages are Unknown");
+    check(bms::decode(bms::kIdCellVoltages, bytes, 8).kind == bms::FrameKind::CellVoltages,
+          "DLC 8 still decodes");
 }
 
 } // namespace
@@ -149,6 +162,7 @@ int main()
     testSubZeroTemperatures();
     testUnknownIdsAreIgnored();
     testNullPayload();
+    testShortFrameNotDecoded();
 
     std::printf("\n%d checks, %d failures\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;

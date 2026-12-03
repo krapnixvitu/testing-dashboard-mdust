@@ -16,6 +16,15 @@ Item {
     // -- Public API --
     property real pedalPercent: 0.0   // 0-100
     property bool active: false       // true only in Drive
+    // Where the VCU's zones are right now, in percent of travel: bind to
+    // backend.pedalRegenEnd / pedalCoastEnd. NaN (the default) means the
+    // motor speed, and so the curve, is unknown: the track is drawn in the
+    // no-data grey with only the marker on it.
+    property real regenEnd: NaN
+    property real coastEnd: NaN
+    // The card the bar sits on. Used to round the track's corners; see
+    // cornerMask below.
+    property color backgroundColor: "#1E1E1E"
 
     // -- Sizing --
     // Against the 800x480 reference design; see RaceDashboard._uiScale.
@@ -32,12 +41,30 @@ Item {
     // _regenTop the motor regenerates, above _coastTop it drives, and between
     // them the car freewheels.
     //
-    // These have twins in the VCU, which implements the actual behaviour. This
-    // bar only draws them. If the two drift apart the bar lies to the driver
-    // about where lifting off starts to brake -- which is the one thing it
-    // exists to show. Confirm against the VCU before trusting these numbers.
-    readonly property real _regenTop: 20   // %
-    readonly property real _coastTop: 50   // %
+    // They MOVE WITH SPEED, because the VCU's do. From 10 km/h up they sit at
+    // 25 and 35 %. Below 10 km/h the regen zone shrinks (gone at 5 km/h), and
+    // below 5 km/h the coast band does (gone at 3 km/h), so a stopped car pulls
+    // away on the first millimetre of pedal. This bar used to draw the
+    // full-speed zones at every speed, so that nothing would shift under the
+    // driver's foot -- and so at walking pace it showed regen under the marker
+    // while the car was driving forward. The driver knows the zones shrink;
+    // the bar now shows what the car is actually doing (decision D29).
+    //
+    // The curve is computed in C++ (src/VcuOnePedal.h, a copy of the VCU's
+    // one_pedal.hpp), not here. This bar only draws it.
+    readonly property bool _zonesKnown: isFinite(regenEnd) && isFinite(coastEnd)
+    property real _regenTop: _zonesKnown ? Math.max(0, Math.min(100, regenEnd)) : 0   // %
+    property real _coastTop: _zonesKnown ? Math.max(_regenTop, Math.min(100, coastEnd)) : 0   // %
+
+    // Speed arrives every 200 ms. Gliding over the same 200 ms moves the
+    // boundaries the way the car slows rather than in steps. Linear for the
+    // same reason the marker is: it must not lead or lag what the VCU does.
+    Behavior on _regenTop { NumberAnimation { duration: 200; easing.type: Easing.Linear } }
+    Behavior on _coastTop { NumberAnimation { duration: 200; easing.type: Easing.Linear } }
+
+    // "No data" grey, as everywhere else on the dashboard: the pedal is known
+    // but the speed, and so where the zones are, is not.
+    readonly property color _unknownColor: "#6B7280"
 
     // Regen borrows the blue that POWER already uses for regeneration, so the
     // two agree about what colour recovering energy is.
@@ -111,9 +138,9 @@ Item {
     // BAR -- revealed bottom to top
     // ===========================================
     // The reveal is a wipe, not a squash: the bands keep their true heights and
-    // the clipper uncovers them from the bottom. Animating the bands themselves
-    // would show the zone boundaries sliding, which would read as the zones
-    // changing rather than the bar appearing.
+    // the clipper uncovers them from the bottom. The bands do move with speed
+    // (see ZONE BOUNDARIES), but the reveal itself never resizes them, so the
+    // bar appearing never looks like the zones changing.
     Item {
         id: clipper
         anchors.left: parent.left
@@ -133,21 +160,26 @@ Item {
             anchors.bottom: parent.bottom
             height: root._barHeight
 
+            // The bands are square-cornered: any of them can be the bottom one
+            // (below 3 km/h drive reaches all the way down), and one only a few
+            // pixels tall cannot carry an 8 px radius. cornerMask rounds the
+            // track as a whole instead.
+
             // Regen -- the bottom of the travel.
             Rectangle {
                 id: regenBand
+                visible: root._zonesKnown
                 anchors.left: parent.left
                 anchors.right: parent.right
                 anchors.bottom: parent.bottom
                 height: parent.height * (root._regenTop / 100.0)
                 color: root._regenColor
-                bottomLeftRadius: root._radius
-                bottomRightRadius: root._radius
             }
 
-            // Coast -- square on all four corners, being the middle.
+            // Coast -- between regen and drive.
             Rectangle {
                 id: coastBand
+                visible: root._zonesKnown
                 anchors.left: parent.left
                 anchors.right: parent.right
                 anchors.bottom: regenBand.top
@@ -159,13 +191,21 @@ Item {
             // Drive -- everything above coast.
             Rectangle {
                 id: driveBand
+                visible: root._zonesKnown
                 anchors.left: parent.left
                 anchors.right: parent.right
                 anchors.top: parent.top
                 anchors.bottom: coastBand.top
                 color: root._driveColor
-                topLeftRadius: root._radius
-                topRightRadius: root._radius
+            }
+
+            // Speed unknown: no zones to draw. The whole track goes grey and
+            // only the marker remains, which is still a real reading.
+            Rectangle {
+                anchors.fill: parent
+                visible: !root._zonesKnown
+                color: root._unknownColor
+                opacity: 0.35
             }
 
             // ===========================================
@@ -203,6 +243,30 @@ Item {
                 // the ends and reads as inset rather than spanning), and NOT two
                 // separate line items (they drifted against the core as it moved).
                 color: "#FFFFFF"
+            }
+
+            // Rounds the track's corners by painting the card colour over
+            // them: a ring whose inner edge is a rounded rectangle exactly the
+            // size of the track, drawn on top of the bands and the marker. The
+            // clipper cuts away everything outside the track, so only the four
+            // corner slivers are ever visible.
+            //
+            // A ring rather than a mask effect (MultiEffect, OpacityMask):
+            // those need modules the Pi's Qt install may not carry, and a
+            // missing module stops the whole dashboard loading.
+            Rectangle {
+                id: cornerMask
+                readonly property real _ring: root._radius
+                x: -_ring
+                y: -_ring
+                width: parent.width + 2 * _ring
+                height: parent.height + 2 * _ring
+                // A border's inner edge is rounded by radius - border.width, so
+                // this leaves exactly root._radius on the track.
+                radius: root._radius + _ring
+                color: "transparent"
+                border.width: _ring
+                border.color: root.backgroundColor
             }
         }
     }

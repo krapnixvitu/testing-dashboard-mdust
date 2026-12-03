@@ -51,7 +51,6 @@ still has the old top bar and flat sidebars.
 | :--- | :--- |
 | `D` | Toggle Race / Debug mode |
 | `H` | Toggle hazard lights (both arrows flash together) |
-| `L` | Toggle lap mode |
 | `W` | Force a warning (action `TEST WARNING`, cause `DEBUG OVERRIDE`) |
 | `C` | Force a critical (action `STOP SAFELY`, cause `TEST CRITICAL FAULT`) |
 | `←` `→` | Cycle gear D / N / R |
@@ -148,6 +147,12 @@ Top to bottom:
   below 100, amber below 150, red above. Shows `--` before the car has moved
   far enough for the figure to mean anything.
 
+Every number on this card comes from the **motor controller**. While it is silent —
+never heard since start-up, or nothing from its own range for 1 s (`backend.motorValid`)
+— each one reads `--` and the battery bar has no fill at all (an empty red sliver would
+read as a flat battery). So does a value the controller itself sends as NaN. In practice:
+**HV off means a left card of dashes**, which is correct, not a fault.
+
 Purpose: energy management and race strategy.
 
 > Bus current, amp-hours and pack current are passed into this card by the backend but
@@ -160,7 +165,8 @@ Location: middle of the screen, largest element.
 Elements:
 
 - **Speed** — a very large numeric value (110 px), animated so it eases toward
-  new readings rather than jumping.
+  new readings rather than jumping. `--` while the motor controller is silent, never a
+  `0` that would claim the car is stopped.
 - **"km/h"** caption directly beneath it.
 - **Team logo** — replaces the speed number while in **Neutral and nearly stopped**.
   Never in Drive or Reverse, at any speed. It appears below 5 km/h and disappears above
@@ -172,17 +178,14 @@ Elements:
   speed number fades out while the logo fades in. It used to be sequential at 150 ms
   each; at 560 ms that would have made a 1.12 s exchange.
 
-  > Gear has no live source yet, so **on a real bus the logo will not appear at all**
-  > until the ECU gear protocol lands. That is intended, not a fault.
+  > `vehicleStopped` starts true and only changes on a speed reading, so with the VCU
+  > reporting Neutral and the motor controller silent (HV off) the logo shows. That is
+  > the car parked, which is right.
 - **Gear indicator** — `D  N  R` in a row. The active letter is larger and fully
   opaque; the other two are dimmed to 20 %. **When no gear is reported at all,
   all three are dimmed**, which is how "unknown" is shown rather than guessing.
-- **Lap delta** — appears above the speed in lap mode only, as a signed value to
-  three decimals. Red when behind the target, green when ahead.
-- **"LAP MODE"** caption at the bottom of the card while lap mode is active.
-
-  > Lap mode is a circuit-racing leftover — the BWSC route has no laps, and its only
-  > source is the simulator. **Slated for removal**; see `docs/roadmap.md`.
+  Gear comes from the VCU's `VCUState` (`0x604`, direction byte) every 100 ms, and goes
+  back to unknown if the VCU is silent for 1 s.
 - **Pedal bar** (`PedalBar.qml`) -- a vertical bar in the right-hand column showing
   accelerator travel against the three one-pedal-drive zones. 56 x 280 px at the
   reference size, starting 13 px below the indicator row. The bar was shortened from
@@ -196,8 +199,35 @@ Elements:
   is deliberate -- it reads better balanced in its own space than aligned with
   something 60 px above it.
 
-  The bands are fixed: **regen** 0-20 % (blue `#40C4FF`), **coast** 20-50 %
-  (grey `#454545`), **drive** 50-100 % (teal `#007766`). Drive was amber until it was
+  The bands are **regen** (blue `#40C4FF`) at the bottom, **coast** (grey `#454545`)
+  above it and **drive** (teal `#007766`) above that, and they **move with speed**, because
+  the VCU's one-pedal zones do:
+
+  | Speed | Regen | Coast | Drive |
+  | :--- | :--- | :--- | :--- |
+  | 10 km/h and up | 0–25 % | 25–35 % | 35–100 % |
+  | 7.5 km/h | 0–12.5 % (at half strength) | 12.5–22.5 % | 22.5–100 % |
+  | 5 km/h | none | 0–10 % | 10–100 % |
+  | 4 km/h | none | 0–5 % | 5–100 % |
+  | 3 km/h and below | none | none | 0–100 % |
+
+  Regen shrinks below 10 km/h and is gone at 5 km/h; the coast band shrinks below 5 km/h
+  and is gone at 3 km/h; both linearly. So a stopped car pulls away on the first millimetre
+  of pedal, and at walking pace the marker sits in whatever zone the car is actually in.
+  The boundaries glide over 200 ms, the interval at which speed arrives. The bar used to
+  draw the 10 km/h values at every speed (D24), which at walking pace showed regen under
+  the marker while the car was driving forward; it follows the VCU since D29.
+
+  The curve is the VCU's (`vehicle_config.hpp` and `one_pedal.hpp` in the VCU repo),
+  copied into `src/VcuOnePedal.h` and fed from the motor controller's rpm through the VCU's
+  own wheel radius, as the VCU does. `VehicleData` publishes the boundaries as
+  `pedalRegenEnd` / `pedalCoastEnd`. While the motor controller is silent they are unknown,
+  and the track is drawn plain grey with only the marker on it: an unknown speed is an
+  unknown curve, not the full-speed one.
+
+  The track's rounded corners come from a ring in the card colour drawn over the corners
+  (`cornerMask`), not from the bands, because any band can be the bottom one and a band a
+  few pixels tall cannot carry the radius. Drive was amber until it was
   changed on 2026-09-07: amber means "warning" everywhere else on this dashboard, and
   the pedal being in its normal powered zone is not a warning. The trade is that coast
   and drive are now both dark, so that boundary is separated by hue rather than
@@ -210,18 +240,20 @@ Elements:
   panel. There are no labels on the bar
   itself -- at speed a colour boundary is faster to read than a word.
 
-  Shown **in Drive only**, revealed with a 560 ms wipe from the bottom edge upward,
-  the readout fading in over the tail of it.
-  In Neutral and Reverse the zones do not apply, so showing the scale would be
-  misleading rather than merely useless.
+  Shown **in Drive only, with the VCU in one-pedal mode and reporting the accelerator
+  healthy**, revealed with a 560 ms wipe from the bottom edge upward, the readout fading
+  in over the tail of it. In Neutral and Reverse (where the VCU uses plain current
+  control) and in the other drive modes the zones do not apply, so showing the scale
+  would be misleading rather than merely useless. While the accelerator is faulty the VCU
+  sends 0 %, which would read as full regen, so the bar hides then too.
 
-  > The zone percentages have twins in the VCU, which implements the actual
+  The position is `VCUPedalState.accelerator` (`0x600`): what the VCU is **using**, after
+  its filtering and fault handling, not the raw sensor.
+
+  > The curve in `src/VcuOnePedal.h` is a copy of the VCU's, which implements the actual
   > behaviour. If the two drift apart the bar lies to the driver about where lifting
-  > off starts to brake. Confirm them with the VCU owner.
-
-  > **Doubly blocked on a real bus.** The bar needs gear *and* pedal position, and
-  > neither has a CAN source, so on the car it stays hidden until the driver-controls
-  > messages land. The same honest gap as the blinkers and the logo.
+  > off starts to brake. Change them only together with the VCU's `vehicle_config.hpp`
+  > and `one_pedal.hpp`.
 
 Purpose: primary driving focus.
 
@@ -237,8 +269,11 @@ Each temperature row is a label, a coloured status dot and a value in °C:
 
 | Row | Source | Amber above | Red above |
 | :--- | :--- | :--- | :--- |
-| **MOTOR** | Motor controller | 80 °C | 100 °C |
+| **MOTOR** | Motor controller | 70 °C | 80 °C |
 | **PACK** | BMS, hottest cell | 45 °C | 60 °C |
+
+The motor thresholds are the alert thresholds, which follow the VCU's 80 °C cut-out (see
+Alerts, and D28), so the dot and the banner change together.
 
 The two rows sit in the **top half** of the card at their original size. `TempBar.qml`
 keeps its block height at a quarter of the card rather than dividing by the row count, so
@@ -269,7 +304,8 @@ is moving, or in any gear other than Neutral.
 
 Rows with no live source show `--` with a grey dot instead of a colour, so a missing
 sensor can never be mistaken for a healthy reading. The PACK rows enter that state
-whenever the BMS goes quiet for 3 s.
+whenever the BMS goes quiet for 3 s, the MOTOR row whenever the motor controller is
+silent for 1 s.
 
 PACK temperature is the **hottest** cell (`CELL_T_MAX_VAL`), the safety-relevant one. The
 coldest cell is also decoded as `packTempMin` and feeds the ESS under-temperature warning,
@@ -287,27 +323,47 @@ Location: bottom of the screen, full width, 32 px tall. Text is always white, so
 it stays legible against the dark footer in both themes.
 
 **Left — six health dots.** Every one answers the same question: **is this device alive
-and healthy?** So any non-green dot means one thing to the driver — tell the pits. No
+and healthy?** So a red dot means one thing to the driver — tell the pits. No
 interpretation is asked for at speed.
 
-| Dot | Device | Source today |
-| :--- | :--- | :--- |
-| **CAN** | The bus itself | Frame watchdog, 500 ms |
-| **BMS** | Lithium Balance pack | BMS frames, 3 s staleness window |
-| **MOTOR** | WaveSculptor controller | Bus liveness |
-| **VCU** | Vehicle control unit | **none yet — grey** |
-| **GPS** | Position | **none yet — grey** |
-| **TELEM** | Telemetry link to the pits | **none yet — grey** |
+| Dot | Device | Green when | Red when |
+| :--- | :--- | :--- | :--- |
+| **CAN** | The bus itself | Any frame in the last 500 ms | Nothing for 500 ms, or never |
+| **BMS** | Lithium Balance pack | BMS frames within 3 s | `bmsFault` (no source yet) |
+| **MOTOR** | WaveSculptor controller | A frame from its **own** range (`0x400`–`0x41F`) in the last 1 s | Heard, then silent for 1 s |
+| **VCU** | Vehicle control unit | Its own status frames (`0x600`, `0x603`–`0x605`) in the last 1 s, no fault, **ready to drive** | A latched fault (`VCUError.error_code`), the FAULT state, or heard then silent for 1 s. **Amber** while it holds the car — see below |
+| **GPS** | Logger's GPS (`0x708`–`0x70A`) | A frame within 3 s — liveness only, **not** whether it has a fix | Heard, then silent for 3 s |
+| **TELEM** | Telemetry link to the pits | — | **no source — always grey** |
 
-Grey means *no source, or nothing heard*. It is the honest state, and it is why the BMS
-dot is not green when nothing is being measured. VCU, GPS and telemetry sit grey until
-those devices report — the same gap as gear and the blinkers.
+Grey means *never heard*. It is the honest state, and it is why the BMS dot is not green
+when nothing is being measured. Red means *was heard and stopped, or reports a fault*.
 
-Colour rules beyond green and grey are **still being decided**; the backend models status
-as a four-state enum (`Unknown / Healthy / Warning / Fault`) so a per-device amber can be
-added without reshaping anything.
+The MOTOR dot used to share the CAN dot's "any frame" rule. The VCU's drive command
+(`0x501`) reaches the bus every 10 ms whether the controller is alive or not, so it held
+MOTOR green with the controller dead.
 
-**Right — odometer**, as `ODO  12.3 km`.
+**Amber is the VCU's alone, and has one meaning: alive, but holding the car.** It will
+not drive until something happens. Set from these `VCUError.warning_code` bits
+(`vcu::kWarningsForStatus`):
+
+| Warning | What the VCU is waiting for |
+| :--- | :--- |
+| `WAIT_NEUTRAL` | Neutral to be selected (startup) |
+| `WAIT_PEDAL_RELEASE` | The gas to be released (startup, or the motor controller reconnecting) |
+| `WAIT_STANDSTILL` | The car to stop (startup, or the motor controller reconnecting) |
+| `WAIT_MOTOR_CONTROLLER` | The motor controller to be heard and accepted |
+| `PEDAL_COMMAND_NOT_HEARD` | A pedal signal over CAN (gas is held at 0 until one arrives) |
+
+So at power-on the VCU dot normally goes amber, then green once the driver selects
+Neutral with the pedal released: green means *ready to drive*. The other warnings are
+left out because the car drives normally with them set: the three motor-controller
+limit warnings (race strategy, for the pits), `REGEN_NOT_HEARD` (only "no regen limit
+applied", and permanent if the driver dashboard does not send `DashboardRegen`),
+`PEDAL_COMMAND_IGNORED`, `BOTH_PEDALS` and `CONTROL_LOOP_OVERRUN`. All of them stay
+readable in `vcuWarningCode` for the debug screen.
+
+**Right — odometer**, as `ODO  12.3 km`, or `ODO  -- km` while the motor controller
+(its source) is silent.
 
 Purpose: background diagnostics that never compete with the speed for attention.
 
@@ -339,7 +395,7 @@ The black between the cards becomes the alert field: amber for a warning, red
 covers nothing.
 
 It **flashes for about 5 seconds, then holds steady at full colour**. A warning can
-persist for minutes -- motor temperature over 80 °C through a long climb -- and a border
+persist for minutes -- motor temperature over 70 °C through a long climb -- and a border
 strobing that whole time becomes noise the driver stops seeing. The flash re-arms when the
 alert *identity* changes (a new fault, or a warning escalating to critical), not when a
 value merely moves within one condition.
@@ -387,12 +443,49 @@ wrong and nothing more specific matched", not a headline.
 | Cell voltage above the ESS limit | `ESS CELL OVER-VOLTAGE` | `STOP SAFELY` |
 | Cell voltage below the ESS limit | `ESS CELL UNDER-VOLTAGE` | `STOP SAFELY` |
 | Pack current above the ESS limit | `ESS OVER-CURRENT` | `STOP SAFELY` |
-| Motor temperature above 100 °C | `MOTOR OVERHEAT` | `STOP SAFELY` |
+| Motor temperature above 80 °C | `MOTOR OVERHEAT` | `STOP SAFELY` |
+| Heat sink temperature above 80 °C | `HEATSINK OVERHEAT` | `STOP SAFELY` |
 | Hardware over-current | `HARDWARE OVER-CURRENT` | `STOP SAFELY` |
 | Software over-current | `SOFTWARE OVER-CURRENT` | `STOP SAFELY` |
 | DC bus over-voltage | `DC BUS OVER-VOLTAGE` | `STOP SAFELY` |
 | IGBT desaturation fault | `IGBT DESAT FAULT` | `STOP SAFELY` |
+| VCU latched fault (`VCUError.error_code`) — cause below | e.g. `PEDAL SENSOR FAULT` | `STOP SAFELY` |
 | BMS fault (fallback) | `BMS FAULT` | `STOP SAFELY` |
+
+**Temperature thresholds follow the VCU** (D28). Above 80 °C at the motor, heat sink or
+DSP board the VCU latches `OVERHEAT` and cuts all current, so 80 °C is where the dashboard
+goes critical too, and it warns from 70 °C so the driver can ease off before the car
+stops. It used to warn at 80 and go critical at 100: the warning arrived as the car was
+already losing drive, and the critical never showed. When the VCU is talking it raises
+`DRIVE OVERHEAT` at the same moment; the dashboard's own `MOTOR OVERHEAT` or
+`HEATSINK OVERHEAT` ranks above it as the more specific cause, with the other counted in
+"+1", and still fires if the VCU is silent. Both numbers live in `RaceDashboard.qml`
+(`_driveCutoutC`, `_tempWarnC`) and change together with the VCU's `kMaxTemperatureC`.
+Whether 80 °C is the right limit is an open question for the VCU owner.
+
+A VCU fault means it commands **zero current**: the car has no propulsion until a reset
+at standstill. The cause line names the most specific bit set, in this order:
+
+| `error_code` bit | Cause line |
+| :--- | :--- |
+| 9 `PEDAL_SENSOR` | `PEDAL SENSOR FAULT` |
+| 10 `PEDAL_DISCONNECTED` | `PEDAL DISCONNECTED` |
+| 11 `PEDAL_COMMAND_TIMEOUT` | `PEDAL SIGNAL LOST` |
+| 12 `REGEN_SENSOR` | `REGEN SENSOR FAULT` |
+| 8 `TIMEOUT` (motor controller silent 4 s) | `MOTOR CONTROLLER LOST` |
+| 6 `OVERHEAT` (motor, heat sink or DSP above 80 °C) | `DRIVE OVERHEAT` |
+| 0 `CONTROLLER_ERROR` | `MOTOR CONTROLLER FAULT` |
+| 7 `CAN` (restart only) | `VCU CAN FAILURE` |
+| 13 `INVALID_INPUT` | `VCU INVALID INPUT` |
+| 14 `OUTPUT_GUARD` | `VCU OUTPUT GUARD` |
+| anything else | `VCU FAULT` |
+
+The motor controller's own causes rank above the VCU's, because when the controller is
+still talking they name the real cause behind `CONTROLLER_ERROR`. Bits 1–5 are retired
+(interface v1) and are dropped in C++.
+
+> **Parked with a latched VCU fault, the screen is the full-screen takeover** until the
+> VCU is reset — by design, since the car cannot drive, but worth knowing before a demo.
 
 Every action is the same because BWSC Reg. 2.5.5 requires the BMS to keep the cells inside
 their limits, so it will isolate the pack: the car is losing propulsion regardless, and the
@@ -408,14 +501,25 @@ per-fault so one wanting different advice does not need the structure changed.
 | Cell voltage high | `HIGH CELL VOLTAGE` | `EASE REGEN` |
 | Cell temperature high | `PACK HOT` | `REDUCE POWER` |
 | Cell temperature low | `PACK COLD` | `EXPECT LOW POWER` |
-| Motor temperature 80–100 °C | `MOTOR n°C` | `REDUCE POWER` |
-| Heatsink above 80 °C | `HEATSINK HOT` | `REDUCE POWER` |
+| Motor temperature 70–80 °C | `MOTOR n°C` | `REDUCE POWER` |
+| Heat sink temperature 70–80 °C | `HEATSINK HOT` | `REDUCE POWER` |
 | Bus voltage lower limit active | `LOW BUS VOLTAGE` | `REDUCE POWER` |
 | Motor over-speed | `MOTOR OVER SPEED` | `REDUCE SPEED` |
 | 15 V rail under-voltage | `15V RAIL UNDER-VOLTAGE` | `TELL THE PITS` |
 | Bad motor position hall sequence | `BAD HALL SEQUENCE` | `TELL THE PITS` |
+| The VCU refused a driver request (last, lowest priority) | `GEAR CHANGE REFUSED`, `DRIVE MODE REFUSED`, `CRUISE REFUSED`, `PARK REFUSED`, `PIT LIMITER REFUSED`, `RESET REFUSED` | By reason: `STOP FIRST`, `RELEASE THE PEDAL`, `SELECT DRIVE FIRST`, `NOT IN THIS STATE`, `FAULT STILL PRESENT`, else `TELL THE PITS` |
 
 Faults the driver cannot act on say `TELL THE PITS` rather than inventing an instruction.
+
+**A refusal is feedback, not a fault.** The driver pressed a button on the driver
+dashboard and nothing happened; the banner says why. The VCU holds a refusal in
+`VCUError` for 1 s; the dashboard keeps it about 2 s longer so it can be read at a glance.
+
+**Every motor-controller alert is gated on `motorValid`.** When the controller goes quiet
+its last temperatures and flags are history: the readings blank to `--` and the alerts
+built on them clear. Its silence is shown by the red MOTOR dot (and, after 4 s, by the
+VCU's `MOTOR CONTROLLER LOST` fault). The same rule for the VCU: its codes clear when it
+goes silent. **A device's reports raise alerts; its silence shows on its dot.**
 
 Motor and bus conditions come from the motor controller's status message — see
 `docs/reference/WaveSculptor22_CAN_Protocol_Reference.md` for the bit definitions. The ESS rows come
@@ -491,4 +595,3 @@ greys above.
 - Temperature: °C
 - Energy: Ah, Wh/km
 - Cell imbalance: V (three decimals)
-- Lap delta: s (three decimals)

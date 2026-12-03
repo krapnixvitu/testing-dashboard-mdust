@@ -33,7 +33,10 @@ procedure and open questions: **`docs/hardware/mvp-week48-plan.md`**.
 - ☐ Bench rig: 12 V → buck → Pi, Riverdi 7″ on 12 V, Waveshare CAN HAT up (plan §4)
 - ☐ Debug dashboard rebuilt, keeping speed, indicators, hazard and ESS warnings visible
 - ☐ Kiosk autostart at boot (pulled forward from Stage 5)
-- ☐ Remove lap mode
+- ✅ Remove lap mode (3 Dec)
+- ✅ Race screen ready for the real bus (3 Dec): the kernel filter admits the VCU and GPS
+  ranges and short frames; gear, pedal and VCU health decoded from the VCU; each footer
+  dot follows its own device; motor-controller readings show `--` when it is silent
 - ☐ Listen-only on the car's bus, then the dashboard live
 
 ## Phase 1 (Complete) — QML design and mocking
@@ -42,8 +45,8 @@ procedure and open questions: **`docs/hardware/mvp-week48-plan.md`**.
 
 ## Phase 2 (Complete) — C++ backend
 - ✅ `VehicleData` (C++) is the single backend; `MockBackend.qml` is gone.
-- ✅ WaveSculptor22 and Lithium Balance BMS decoding, each a pure function with no Qt or
-  socket dependency, so both are unit-tested on Windows.
+- ✅ WaveSculptor22, Lithium Balance BMS and VCU decoding, each a pure function with no
+  Qt or socket dependency, so all three are unit-tested on Windows.
 - ✅ `SocketCanReader` reads real CAN on Linux; `VehicleSimulator` drives a mock cycle
   everywhere. Only `SocketCanReader` is `#ifdef Q_OS_LINUX`.
 - ✅ Values with no hardware behind them read as unknown (`--`, grey dots, dimmed gear),
@@ -136,9 +139,9 @@ Status per item is in `docs/regulatory-compliance.md`; the rules are in
 - ☐ **Decide on the CAN board for the car.** The hand-modified MCP2515 board is fine on
   the bench; flying leads over 3000 km of road vibration are not. See
   `docs/hardware/wiring.md`.
-- ☐ **Remove lap mode.** A circuit-racing feature (`L` key, lap delta, "LAP MODE"
-  caption, `lapModeActive` / `targetDeltaTime`). The BWSC route has no laps, and its only
-  source is the simulator.
+- ✅ **Remove lap mode** (3 Dec). A circuit-racing leftover (`L` key, lap delta, "LAP
+  MODE" caption, `lapModeActive` / `targetDeltaTime`); the BWSC route has no laps. No
+  other track-only code remained.
 - ☐ **Measure the Pi + panel draw.** Likely 10–15 W, i.e. roughly 3–4 % of the 11 MJ
   (≈ 3.06 kWh) Challenger energy limit over a 9-hour day.
 - ☐ **Ask about the isolation monitor.** Reg. 2.27.9 requires one, but says nothing
@@ -147,14 +150,11 @@ Status per item is in `docs/regulatory-compliance.md`; the rules are in
 
 ## Blocked on other teams
 - **Blinker and hazard state** — the lights owner. See above.
-- **Pedal position.** `PedalBar.qml` draws accelerator travel against the three
-  one-pedal-drive zones; `VehicleData::pedalPercent` is read-only so nothing in the UI can
-  invent a value. No message carries it yet, and the bar also needs gear, so on a real bus
-  it is **doubly blocked**. Settle it with the gear and blinker protocol — same owners.
-  The zone percentages also need confirming against the VCU.
-- **Gear message.** Under discussion with the ECU (ESP32) and driver-controls (Arduino)
-  owners. Agreed so far: the ECU owns gear state and broadcasts it periodically. Byte
-  layout not fixed, so nothing is decoded.
+- ✅ **Gear and pedal position — unblocked 3 Dec 2026.** The VCU's interface v2 carries
+  both: gear from `VCUState` (`0x604`), accelerator travel from `VCUPedalState`
+  (`0x600`). Decoded by `src/VcuDecoder.cpp` against the canbus repo's
+  `json/messages.json`. The pedal bar's zones follow the VCU's one-pedal curve,
+  including its low-speed shrink. See `docs/decisions.md` D23–D25 and D29.
 - **BMS.** Decoded (extended IDs `0x100`–`0x102`). Remaining: the Operational Limits
   export (above), and **`bmsFault` has no source** — enable **Data ID 34 (`STATUS`)**
   during the pack rebuild, or confirm the `0x200` error frames are transmitting. See
@@ -169,7 +169,12 @@ Status per item is in `docs/regulatory-compliance.md`; the rules are in
 - Finish Stage 1 on the Pi, then Stage 2 (`vcan0`) before touching hardware.
 - Restructure `BmsLimits.h` for charge/discharge limits.
 - Start the Phase 4 wiring design from `docs/hardware/wiring.md`.
-- Settle the gear / blinker / pedal protocol with the ECU and driver-controls owners.
+- Settle the blinker and hazard message with the lights owner. (Gear and pedal are
+  settled: they come from the VCU.)
+- On the Pi: confirm the VCU is transmitting (`candump can0,600:7F8`) and that the gear
+  on screen follows it — `candump` bypasses the dashboard's filter, so only the screen
+  proves the filter. Then check the MOTOR dot goes red when the motor controller is
+  powered down while the VCU keeps talking.
 - ✅ **Driver-focus pass (2026-09-07).** Engineer data stripped off the screen (controller
   temperature, pack ΔV, pack current, controller limit summary), warnings kept. Battery as
   a percentage, POWER as a 10 s average, six liveness dots in the footer.
@@ -179,12 +184,22 @@ Status per item is in `docs/regulatory-compliance.md`; the rules are in
   fall back to near-black on near-black. **Also a compliance problem** — see the Debug
   item under Must. Retiring it is the simplest fix for both.
 - **Alert logic is duplicated** between `RaceDashboard.qml` and `DebugDashboard.qml`;
-  threshold changes must be made in both. Debug was ported only far enough to keep
-  building. Disappears if Debug mode is retired.
+  threshold changes must be made in both. **Race is the reference**: since 3 Dec it also
+  raises VCU faults and refusals and gates motor-controller alerts on `motorValid`, which
+  Debug does not. Disappears if Debug mode is retired or the logic moves to C++.
 - **`DebugDashboard`'s critical overlay is not speed-gated.** Race Mode only shows the
   full-screen takeover when stopped; the debug view takes over at any speed.
-- **Dead plumbing.** DSP board temperature, bus current, amp-hours and motor RPM are
-  decoded and passed into components that no longer display them.
+- **Dead plumbing.** DSP board temperature, bus current and amp-hours are decoded and
+  passed into components that no longer display them. (Motor RPM is not displayed
+  either, but it feeds the pedal bar's zones.)
+- **80 °C is an unconfirmed limit.** The race screen now warns from 70 °C and goes
+  critical at 80 °C, following the VCU, which latches `OVERHEAT` and cuts all current
+  above 80 °C at the motor, heat sink or DSP board (D28). Whether 80 °C is right, or a
+  placeholder that would stop the car needlessly on a hot climb, is for the VCU owner;
+  if it changes, change `_driveCutoutC` in `RaceDashboard.qml` with it. The Debug
+  dashboard still uses the old 80 / 100.
+- **GPS is liveness only.** Frames in `0x708`–`0x70F` light the GPS dot; nothing is
+  decoded from them.
 - **The pedal bar's coast/drive boundary is dark-on-dark.** Coast (`#454545`) and drive
   (`#007766`) differ by hue rather than brightness. The real test is the panel in direct
   outback sun.

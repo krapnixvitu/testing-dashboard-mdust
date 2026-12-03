@@ -6,10 +6,13 @@
 
 #include "../src/BmsDecoder.h"
 #include "../src/BmsLimits.h"
+#include "../src/VcuDecoder.h"
 #include "../src/VehicleData.h"
 #include "../src/WaveSculptorDecoder.h"
 
 #include <QCoreApplication>
+#include <QEventLoop>
+#include <QTimer>
 
 #include <cmath>
 #include <cstdio>
@@ -223,7 +226,7 @@ void testDerivedPowerFromBusFrame()
     uint8_t bytes[8];
     putFloatLe(bytes + 0, 120.0f);
     putFloatLe(bytes + 4, 10.0f);
-    data.applyDecodedFrame(ws22::decode(ws22::kIdBusMeasurement, bytes));
+    data.applyDecodedFrame(ws22::decode(ws22::kIdBusMeasurement, bytes, 8));
 
     check(std::fabs(data.busVoltage() - 120.0) < 1e-6, "busVoltage applied");
     check(std::fabs(data.netPower() - 1200.0) < 1e-6, "netPower = V * I");
@@ -257,6 +260,307 @@ void testVehicleStoppedHysteresis()
     check(!data.vehicleStopped(), "moving above 6");
 }
 
+// Lets the single-shot watchdogs run. They are real QTimers, so the only
+// honest test of a timeout is to wait past it.
+void waitMs(int ms)
+{
+    QEventLoop loop;
+    QTimer::singleShot(ms, &loop, &QEventLoop::quit);
+    loop.exec();
+}
+
+vcu::DecodedFrame vcuStateFrame(int8_t direction, int8_t mode = vcu::kModeOnePedal,
+                                int8_t state = vcu::kStateRunning)
+{
+    const uint8_t bytes[8] = {static_cast<uint8_t>(direction), static_cast<uint8_t>(mode),
+                              static_cast<uint8_t>(state), 20, 0, 0, 0, 0};
+    return vcu::decode(vcu::kIdState, bytes, vcu::kDlcState);
+}
+
+void testMotorReadingsUnknownUntilHeard()
+{
+    std::printf("Motor controller readings are unknown until heard\n");
+
+    VehicleData data;
+    // NaN, not 0: a 0 km/h or 0 degC before the controller has said anything
+    // is the plausible-but-wrong number the project is designed against.
+    check(std::isnan(data.vehicleSpeed()), "speed starts unknown");
+    check(std::isnan(data.busVoltage()), "bus voltage starts unknown");
+    check(std::isnan(data.motorTemp()), "motor temp starts unknown");
+    check(std::isnan(data.netPower()), "net power starts unknown");
+    check(std::isnan(data.netPowerAveraged()), "averaged power starts unknown");
+    check(std::isnan(data.odometer()), "odometer starts unknown");
+    check(!data.motorValid(), "motor controller not valid before any frame");
+    check(data.motorStatus() == VehicleData::DeviceStatus::Unknown, "MOTOR dot grey");
+}
+
+void testDriveCommandDoesNotKeepMotorAlive()
+{
+    std::printf("Only the motor controller's own frames keep it alive\n");
+
+    VehicleData data;
+    // The VCU's drive command (0x501) arrives every 10 ms whether the motor
+    // controller is alive or not. It used to hold the MOTOR dot green.
+    data.noteBusFrame();
+    check(data.canHealthy(), "the bus is alive");
+    check(!data.motorValid(), "but that says nothing about the controller");
+    check(data.motorStatus() == VehicleData::DeviceStatus::Unknown, "MOTOR dot stays grey");
+
+    // A short or unconsumed frame from the controller's range still counts.
+    data.applyDecodedFrame(ws22::DecodedFrame{});
+    check(data.motorValid(), "any controller-range frame proves it alive");
+    check(data.motorStatus() == VehicleData::DeviceStatus::Healthy, "MOTOR dot green");
+}
+
+void testNonFiniteKeptOutOfAverages()
+{
+    std::printf("A NaN from the controller stays unknown and poisons nothing\n");
+
+    VehicleData data;
+
+    uint8_t bytes[8];
+    putFloatLe(bytes + 0, 120.0f);
+    putFloatLe(bytes + 4, 10.0f);
+    data.applyDecodedFrame(ws22::decode(ws22::kIdBusMeasurement, bytes, 8));
+    check(std::fabs(data.netPower() - 1200.0) < 1e-6, "finite power first");
+
+    putFloatLe(bytes + 0, std::nanf(""));
+    data.applyDecodedFrame(ws22::decode(ws22::kIdBusMeasurement, bytes, 8));
+    // differs() used to report NaN as equal to everything, so the old 120 V
+    // silently stayed on screen.
+    check(std::isnan(data.busVoltage()), "NaN voltage replaces the old reading");
+    check(std::isnan(data.netPower()), "power unknown while voltage is");
+
+    putFloatLe(bytes + 0, 120.0f);
+    data.applyDecodedFrame(ws22::decode(ws22::kIdBusMeasurement, bytes, 8));
+    check(std::fabs(data.netPower() - 1200.0) < 1e-6, "and recovers on the next good frame");
+}
+
+void testGearFromVcuState()
+{
+    std::printf("Gear comes from VCUState\n");
+
+    VehicleData data;
+    data.applyDecodedVcuFrame(vcuStateFrame(vcu::kDirectionForward));
+    check(data.driveMode() == QLatin1String("D"), "forward is D");
+    data.applyDecodedVcuFrame(vcuStateFrame(vcu::kDirectionNeutral));
+    check(data.driveMode() == QLatin1String("N"), "neutral is N");
+    data.applyDecodedVcuFrame(vcuStateFrame(vcu::kDirectionReverse));
+    check(data.driveMode() == QLatin1String("R"), "reverse is R");
+    data.applyDecodedVcuFrame(vcuStateFrame(7));
+    check(data.driveMode().isEmpty(), "an undefined direction is unknown, not guessed");
+
+    // The keyboard still cannot override the VCU on a live bus.
+    data.applyDecodedVcuFrame(vcuStateFrame(vcu::kDirectionForward));
+    data.setDriveMode(QStringLiteral("R"));
+    check(data.driveMode() == QLatin1String("D"), "keyboard cannot override the VCU");
+
+    check(data.onePedalActive(), "one-pedal mode reported");
+    data.applyDecodedVcuFrame(vcuStateFrame(vcu::kDirectionForward, vcu::kModeCurrentControl));
+    check(!data.onePedalActive(), "current control is not one-pedal");
+    check(data.vcuStatus() == VehicleData::DeviceStatus::Healthy, "VCU dot green");
+}
+
+void testPedalFromVcu()
+{
+    std::printf("Pedal position comes from VCUPedalState\n");
+
+    VehicleData data;
+    check(!data.pedalValid(), "pedal invalid before any frame");
+
+    // 50 %, ACCELERATOR_OK set.
+    const uint8_t ok[8] = {0x88, 0x13, 0, 0, 0, 0, vcu::AcceleratorOk, 0};
+    data.applyDecodedVcuFrame(vcu::decode(vcu::kIdPedalState, ok, vcu::kDlcPedalState));
+    check(data.pedalValid(), "valid with ACCELERATOR_OK");
+    check(std::fabs(data.pedalPercent() - 50.0) < 1e-3, "5000 raw is 50 %");
+
+    // The VCU sends 0 while the accelerator is faulty. That 0 must not be
+    // shown: on the bar it would read as full regen.
+    const uint8_t faulty[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+    data.applyDecodedVcuFrame(vcu::decode(vcu::kIdPedalState, faulty, vcu::kDlcPedalState));
+    check(!data.pedalValid(), "invalid without ACCELERATOR_OK");
+}
+
+void testVcuStatusFromFrames()
+{
+    std::printf("VCU dot follows the VCU's own frames and faults\n");
+
+    VehicleData data;
+    check(data.vcuStatus() == VehicleData::DeviceStatus::Unknown, "grey before any frame");
+
+    // VCUConfig comes from the physical driver dashboard, not the VCU.
+    const uint8_t cfg[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+    data.applyDecodedVcuFrame(vcu::decode(vcu::kIdConfig, cfg, 5));
+    check(data.vcuStatus() == VehicleData::DeviceStatus::Unknown,
+          "another node's frame in the block does not light the VCU dot");
+    check(data.canHealthy(), "but it does prove the bus is alive");
+
+    const uint8_t fault[8] = {0x00, 0x01, 0x00, 0x01, 0, 0, 0, 0};  // TIMEOUT latched
+    data.applyDecodedVcuFrame(vcu::decode(vcu::kIdError, fault, vcu::kDlcError));
+    check(data.vcuStatus() == VehicleData::DeviceStatus::Fault, "a latched fault is red");
+    check(data.vcuErrorCode() == 0x0100, "error code kept for the debug screen");
+
+    const uint8_t waiting[8] = {0, 0, 0, 0, 0x20, 0, 0, 0};  // WAIT_NEUTRAL warning only
+    data.applyDecodedVcuFrame(vcu::decode(vcu::kIdError, waiting, vcu::kDlcError));
+    check(data.vcuStatus() == VehicleData::DeviceStatus::Warning,
+          "waiting for Neutral is amber: the VCU is holding the car");
+
+    // warning_code is bytes 4-5, little endian. BUS_CURRENT_LIMIT is bit 3,
+    // REGEN_NOT_HEARD bit 10: the car drives normally with either.
+    const uint8_t limiting[8] = {0, 0, 0, 0, 0x08, 0x04, 0, 0};
+    data.applyDecodedVcuFrame(vcu::decode(vcu::kIdError, limiting, vcu::kDlcError));
+    check(data.vcuStatus() == VehicleData::DeviceStatus::Healthy,
+          "a current limit or a missing regen limit is not amber");
+    check(data.vcuWarningCode() == 0x0408, "but both stay readable for the debug screen");
+
+    // Bit 1 was NOT_STATIONARY in interface v1; v2 retired it.
+    const uint8_t retired[8] = {0x02, 0x00, 0, 0, 0, 0, 0, 0};
+    data.applyDecodedVcuFrame(vcu::decode(vcu::kIdError, retired, vcu::kDlcError));
+    check(data.vcuErrorCode() == 0, "retired fault bits are dropped");
+    check(data.vcuStatus() == VehicleData::DeviceStatus::Healthy, "and do not turn the dot red");
+
+    const uint8_t faultAndWaiting[8] = {0x00, 0x02, 0x00, 0x02, 0x20, 0, 0, 0};
+    data.applyDecodedVcuFrame(vcu::decode(vcu::kIdError, faultAndWaiting, vcu::kDlcError));
+    check(data.vcuStatus() == VehicleData::DeviceStatus::Fault, "a fault outranks a warning");
+
+    data.applyDecodedVcuFrame(vcu::decode(vcu::kIdError, limiting, vcu::kDlcError));
+    data.applyDecodedVcuFrame(vcuStateFrame(vcu::kDirectionNeutral, vcu::kModeOnePedal,
+                                            vcu::kStateFault));
+    check(data.vcuStatus() == VehicleData::DeviceStatus::Fault, "the FAULT state is red");
+}
+
+void testVcuRefusalHeld()
+{
+    std::printf("A refused request is held long enough to read\n");
+
+    VehicleData data;
+    // DIRECTION refused because MOVING: bytes 6-7.
+    const uint8_t refused[8] = {0, 0, 0, 0, 0, 0, vcu::RequestDirection, vcu::ReasonMoving};
+    const uint8_t none[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+
+    data.applyDecodedVcuFrame(vcu::decode(vcu::kIdError, refused, vcu::kDlcError));
+    check(data.vcuRefusedRequest() == vcu::RequestDirection, "refused request shown");
+    check(data.vcuRefusalReason() == vcu::ReasonMoving, "with its reason");
+    check(data.vcuStatus() == VehicleData::DeviceStatus::Healthy, "a refusal is not a fault");
+
+    // The VCU goes back to NONE after 1 s. Keep it alive with NONE frames and
+    // check the refusal outlives them.
+    for (int i = 0; i < 3; ++i) {
+        waitMs(600);
+        data.applyDecodedVcuFrame(vcu::decode(vcu::kIdError, none, vcu::kDlcError));
+    }
+    check(data.vcuRefusedRequest() == vcu::RequestDirection,
+          "still shown 1.8 s later, after NONE frames");
+
+    waitMs(600);
+    data.applyDecodedVcuFrame(vcu::decode(vcu::kIdError, none, vcu::kDlcError));
+    check(data.vcuRefusedRequest() == vcu::RequestNone, "cleared once the hold runs out");
+    check(data.vcuRefusalReason() == vcu::ReasonNone, "reason cleared with it");
+}
+
+void testWatchdogsExpire()
+{
+    std::printf("Devices that go quiet read as lost, and their data as unknown\n");
+
+    VehicleData data;
+    uint8_t bytes[8];
+    putFloatLe(bytes + 0, 0.0f);
+    putFloatLe(bytes + 4, 10.0f);  // 36 km/h
+    data.applyDecodedFrame(ws22::decode(ws22::kIdVelocity, bytes, 8));
+    data.applyDecodedVcuFrame(vcuStateFrame(vcu::kDirectionForward));
+    const uint8_t ok[8] = {0x88, 0x13, 0, 0, 0, 0, vcu::AcceleratorOk, 0};
+    data.applyDecodedVcuFrame(vcu::decode(vcu::kIdPedalState, ok, vcu::kDlcPedalState));
+    // A latched PEDAL_SENSOR fault and a refusal, both of which must go with
+    // the VCU rather than outlive it as a stale alert.
+    const uint8_t fault[8] = {0x00, 0x02, 0x00, 0x02, 0, 0, vcu::RequestReset,
+                              vcu::ReasonFaultActive};
+    data.applyDecodedVcuFrame(vcu::decode(vcu::kIdError, fault, vcu::kDlcError));
+    data.noteGpsFrame();
+
+    check(data.vcuErrorCode() == 0x0200 && data.vcuRefusedRequest() == vcu::RequestReset,
+          "VCU fault and refusal present before the wait");
+    check(data.motorValid() && data.pedalValid(), "all live before the wait");
+    check(data.gpsStatus() == VehicleData::DeviceStatus::Healthy, "GPS dot green");
+
+    waitMs(1300);
+
+    check(!data.motorValid(), "motor controller lost after a second");
+    check(data.motorStatus() == VehicleData::DeviceStatus::Fault, "MOTOR dot red once lost");
+    check(std::fabs(data.vehicleSpeed() - 36.0) < 1e-3,
+          "last speed kept for the debug screen (the race screen blanks it)");
+    check(data.vcuStatus() == VehicleData::DeviceStatus::Fault, "VCU dot red once lost");
+    check(data.driveMode().isEmpty(), "gear unknown once the VCU is lost");
+    check(!data.pedalValid(), "pedal invalid once the VCU is lost");
+    check(data.vcuErrorCode() == 0 && data.vcuWarningCode() == 0,
+          "VCU codes cleared once it is lost: no stale fault alert");
+    check(data.vcuRefusedRequest() == 0, "refusal cleared once the VCU is lost");
+    check(!data.canHealthy(), "bus unhealthy with nothing arriving");
+    check(std::isnan(data.pedalRegenEnd()) && std::isnan(data.pedalCoastEnd()),
+          "pedal zones unknown once the motor controller is lost");
+
+    waitMs(2000);
+    check(data.gpsStatus() == VehicleData::DeviceStatus::Fault, "GPS lost after 3 s");
+}
+
+// The pedal bar's zones are the VCU's, at the motor's speed. Expected values
+// are worked by hand from vehicle_config.hpp (wheel radius 0.274 m, so
+// 9.681 rpm per km/h) rather than through the header's own rpmToKmh, so a
+// wrong conversion in the copy fails here.
+void testPedalZonesFollowVcuCurve()
+{
+    std::printf("Pedal zones follow the VCU's one-pedal curve\n");
+
+    VehicleData data;
+    check(std::isnan(data.pedalRegenEnd()) && std::isnan(data.pedalCoastEnd()),
+          "zones unknown before the motor controller is heard");
+
+    auto atRpm = [&data](float rpm) {
+        uint8_t bytes[8];
+        putFloatLe(bytes + 0, rpm);
+        // Vehicle velocity deliberately 0: the VCU works from rpm, so must this.
+        putFloatLe(bytes + 4, 0.0f);
+        data.applyDecodedFrame(ws22::decode(ws22::kIdVelocity, bytes, 8));
+    };
+    auto near = [](double a, double b) { return std::fabs(a - b) < 0.05; };
+
+    atRpm(0.0f);
+    check(data.pedalRegenEnd() == 0.0 && data.pedalCoastEnd() == 0.0,
+          "stopped: no regen, no coast -- any pedal drives");
+
+    atRpm(19.36f); // 2 km/h
+    check(data.pedalRegenEnd() == 0.0 && data.pedalCoastEnd() == 0.0,
+          "below 3 km/h: still all drive");
+
+    atRpm(38.72f); // 4 km/h
+    check(data.pedalRegenEnd() == 0.0 && near(data.pedalCoastEnd(), 5.0),
+          "4 km/h: coast band half open (0-5 %), no regen yet");
+
+    atRpm(72.61f); // 7.5 km/h
+    check(near(data.pedalRegenEnd(), 12.5) && near(data.pedalCoastEnd(), 22.5),
+          "7.5 km/h: regen half grown (0-12.5 %), coast full width above it");
+
+    atRpm(200.0f); // 20.7 km/h
+    check(near(data.pedalRegenEnd(), 25.0) && near(data.pedalCoastEnd(), 35.0),
+          "above 10 km/h: the full-speed zones, regen 25 % and coast to 35 %");
+
+    atRpm(-72.61f);
+    check(near(data.pedalRegenEnd(), 12.5) && near(data.pedalCoastEnd(), 22.5),
+          "sign of rpm ignored, as the VCU takes |rpm|");
+}
+
+void testSimulatorStandsInForMotorAndVcu()
+{
+    std::printf("The simulator stands in for the controller and the VCU\n");
+
+    VehicleData sim;
+    sim.setSimulated(true);
+    check(sim.motorValid(), "motor valid");
+    check(sim.motorStatus() == VehicleData::DeviceStatus::Healthy, "MOTOR dot green");
+    check(sim.vcuStatus() == VehicleData::DeviceStatus::Healthy, "VCU dot green");
+    check(sim.pedalValid() && sim.onePedalActive(), "pedal bar can show");
+    check(sim.gpsStatus() == VehicleData::DeviceStatus::Unknown, "GPS not simulated, stays grey");
+}
+
 } // namespace
 
 int main(int argc, char *argv[])
@@ -277,6 +581,16 @@ int main(int argc, char *argv[])
     testCanHealthStartsUnhealthy();
     testDerivedPowerFromBusFrame();
     testVehicleStoppedHysteresis();
+    testMotorReadingsUnknownUntilHeard();
+    testDriveCommandDoesNotKeepMotorAlive();
+    testNonFiniteKeptOutOfAverages();
+    testGearFromVcuState();
+    testPedalFromVcu();
+    testVcuStatusFromFrames();
+    testVcuRefusalHeld();
+    testPedalZonesFollowVcuCurve();
+    testSimulatorStandsInForMotorAndVcu();
+    testWatchdogsExpire();
 
     std::printf("\n%d checks, %d failures\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;

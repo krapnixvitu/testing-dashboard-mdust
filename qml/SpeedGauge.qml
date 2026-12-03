@@ -11,15 +11,20 @@ Item {
     property real rpm: 0.0           // motor RPM
     property string odometer: "0.0"  // km string
     property string driveMode: "D"   // "D", "N", "R"
-    property bool lapModeActive: false
     // Whether the team logo replaces the speed number.
     //
     // Driven by the parent rather than worked out here, because the right card
     // shows the same logo in its spare space and the two must never both be up.
     // One predicate, one owner.
     property bool logoVisible: false
-    property real targetDeltaTime: 0.0  // seconds (driver time - ghost time)
-    
+
+    // Bind to backend.motorValid. Speed is a Reg. 2.25.1 item, and with no
+    // live source the honest reading is "--", never a 0 that says "stopped".
+    // A non-finite speed (never heard) reads "--" whatever this is. Defaults
+    // true so a parent that does not bind it keeps its old behaviour.
+    property bool speedValid: true
+    readonly property bool _speedKnown: speedValid && isFinite(speed)
+
     // ── Sizing ──
     // Against the 800x480 reference design; see RaceDashboard._uiScale.
     property real uiScale: 1.0
@@ -46,7 +51,8 @@ Item {
     // ── Smoothed speed for animation ──
     property real _animatedSpeed: 0.0
     Behavior on _animatedSpeed { NumberAnimation { duration: 180; easing.type: Easing.OutQuad } }
-    onSpeedChanged: _animatedSpeed = speed
+    // Never animate towards NaN: every intermediate frame would be NaN too.
+    onSpeedChanged: if (isFinite(speed)) _animatedSpeed = speed
 
     readonly property real _animatedFraction: Math.max(0, Math.min(_animatedSpeed / maxSpeed, 1.0))
 
@@ -159,32 +165,6 @@ Item {
     }
 
     // ═══════════════════════════════════════════
-    // TARGET DELTA TIME (lap mode only)
-    // ═══════════════════════════════════════════
-    Text {
-        id: deltaTimeText
-        anchors.horizontalCenter: parent.horizontalCenter
-        y: speedText.y - root.px(18)
-        text: {
-            if (!root.lapModeActive) return "";
-            var sign = root.targetDeltaTime >= 0 ? "+" : "";
-            return sign + root.targetDeltaTime.toFixed(3);
-        }
-        font.pixelSize: root.px(26)
-        font.weight: Font.Bold
-        font.family: "Segoe UI"
-        color: {
-            if (Math.abs(root.targetDeltaTime) < 0.001) return root.textColor;
-            return root.targetDeltaTime > 0 ? "#FF1744" : root.accentGreen;
-        }
-        horizontalAlignment: Text.AlignHCenter
-        opacity: root.lapModeActive ? 1.0 : 0.0
-        visible: opacity > 0
-        
-        Behavior on opacity { NumberAnimation { duration: 150 } }
-    }
-
-    // ═══════════════════════════════════════════
     // SPEED TEXT (hero element)
     // ═══════════════════════════════════════════
     Text {
@@ -192,7 +172,7 @@ Item {
         anchors.centerIn: undefined
         x: root._centerX - width / 2
         y: root._centerY - height / 2 - root.px(10)
-        text: Math.round(root._animatedSpeed).toString()
+        text: root._speedKnown ? Math.round(root._animatedSpeed).toString() : "--"
         // Deliberately unchanged: at 110 this already reads ~15 mm on the 5in
         // and ~20 mm on the 7in. It is the one element that was never too small.
         font.pixelSize: root.px(110)
@@ -245,7 +225,7 @@ Item {
     }
 
     // ═══════════════════════════════════════════
-    // D/N/R GEAR INDICATORS + LAP MODE INDICATOR
+    // D/N/R GEAR INDICATORS
     // ═══════════════════════════════════════════
     //
     // Each letter lives in a FIXED box and the glyph scales inside it.
@@ -362,25 +342,6 @@ Item {
                 Behavior on font.pixelSize { NumberAnimation { duration: 150 } }
                 Behavior on opacity { NumberAnimation { duration: 150 } }
             }
-        }
-
-        // Lap mode indicator
-        Text {
-            id: lapModeIndicator
-            anchors.horizontalCenter: parent.horizontalCenter
-            anchors.bottom: parent.bottom
-            anchors.bottomMargin: root.px(8)
-            text: "LAP MODE"
-            font.pixelSize: root.px(17)
-            font.weight: Font.Medium
-            font.family: "Segoe UI"
-            font.capitalization: Font.AllUppercase
-            color: root.accentGreen
-            horizontalAlignment: Text.AlignHCenter
-            opacity: root.lapModeActive ? 1.0 : 0.0
-            visible: opacity > 0
-            
-            Behavior on opacity { NumberAnimation { duration: 150 } }
         }
     }
 
