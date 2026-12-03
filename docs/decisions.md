@@ -57,6 +57,9 @@ entry links to it.
 | [D20](#d20-can-hat-wired-to-the-pi-by-eight-jumper-wires) | CAN HAT wired to the Pi by eight jumper wires | 26 Nov | MVP | Current |
 | [D21](#d21-can-wire-colours-red-can-h-green-can-l) | CAN wire colours: red CAN-H, green CAN-L | 26 Nov | MVP | Current |
 | [D22](#d22-pass-through-board-connectors-not-glued) | Pass-through board connectors not glued | 27 Nov | MVP | Current |
+| [D23](#d23-gear-pedal-and-vcu-health-come-from-the-vcus-status-frames) | Gear, pedal and VCU health come from the VCU's status frames | 3 Dec | MVP + competition | Current |
+| [D24](#d24-pedal-bar-zones-follow-the-vcus-25--35--curve) | Pedal-bar zones follow the VCU's 25 / 35 % curve | 3 Dec | MVP + competition | Current |
+| [D25](#d25-each-footer-dot-follows-its-own-device-silent-motor-controller-reads---) | Each footer dot follows its own device; silent motor controller reads `--` | 3 Dec | MVP + competition | Current |
 
 All dates are 2026.
 
@@ -334,6 +337,66 @@ All dates are 2026.
 
 ---
 
+## Driver screen
+
+What the driver sees, where it changes because of the rest of the car. The software
+detail is in `CLAUDE.md` (Invariants) and `ui-layout.md`.
+
+### D23: Gear, pedal and VCU health come from the VCU's status frames
+
+- **Date:** 3 Dec · **Decided by:** Dashboard team (Juan); layouts are the VCU's, to
+  confirm with its owner on the car · **Scope:** MVP + competition · **Status:** Current
+- **Decision:** The gear shown (D / N / R) comes from `VCUState` (`0x604`), the pedal
+  bar from `VCUPedalState` (`0x600`), and the VCU dot from those plus `VCUError`
+  (`0x603`). The dashboard only listens: it never sends `VCUConfig` (`0x601`) or
+  `DashboardRegen` (`0x602`), which belong to the physical driver dashboard. Any gear the
+  VCU does not report as forward, neutral or reverse dims all three letters.
+- **Why:** The VCU owns gear and drive mode, so it is the one source that cannot
+  disagree with the car. Its interface v2 already broadcasts both, which removed the need
+  for a separate gear message from the ECU and driver-controls owners.
+- **Considered:** A dedicated gear message (the earlier plan, never laid out). Reading
+  `0x501` (the VCU's drive command to the motor controller) for direction — rejected,
+  because it is a command, not the state the VCU settled on.
+- **Details:** Layouts: the canbus repo's `json/messages.json`. Meaning and timing:
+  `docs/vcu-can-spec.md` in the vehicle-control-unit repo. Decoder:
+  `src/VcuDecoder.cpp`.
+
+### D24: Pedal-bar zones follow the VCU's 25 / 35 % curve
+
+- **Date:** 3 Dec · **Decided by:** Dashboard team (Juan) · **Scope:** MVP +
+  competition · **Status:** Current
+- **Decision:** The bar draws regen 0–25 %, coast 25–35 %, drive 35–100 %, the VCU's
+  full-speed one-pedal curve. It is shown only in Drive, with the VCU in one-pedal mode
+  (`CUSTOM_CONTROL`) and its accelerator reported healthy; otherwise it is hidden rather
+  than showing a position the VCU is not acting on.
+- **Why:** The bar is only useful if its boundaries are where the car's behaviour
+  changes. The previous values were placeholders and did not match the VCU.
+- **Considered:** Following the VCU's low-speed shrink (regen below 10 km/h, coast below
+  5 km/h). Left for later: it needs the bar to take speed and a check against the VCU's
+  exact low-speed curve, and the full-speed values are right everywhere above 10 km/h.
+- **Details:** `qml/PedalBar.qml` (`_regenTop`, `_coastTop`), mirrored from the VCU's
+  `vehicle_config.hpp`. Change them together.
+
+### D25: Each footer dot follows its own device; silent motor controller reads `--`
+
+- **Date:** 3 Dec · **Decided by:** Dashboard team (Juan) · **Scope:** MVP +
+  competition · **Status:** Current
+- **Decision:** The MOTOR dot and every motor-controller reading (speed, voltage, power,
+  efficiency, motor temperature, odometer) follow frames from the motor controller's own
+  ID range, with a 1 s timeout. Before it is first heard, and after it goes quiet, those
+  readings show `--`, not zero or a frozen number. The VCU dot does the same from the
+  VCU's own frames, and the GPS dot from `0x708`–`0x70F` (3 s).
+- **Why:** The VCU sends its drive command to the motor controller (`0x501`) every 10 ms
+  whether the motor controller is alive or not, so "any frame on the bus" kept the MOTOR
+  dot green and the speed at a plausible 0 with HV off. A believable zero is the failure
+  this dashboard is designed against.
+- **Considered:** Holding the last value with a stale marker. Rejected for the driver: a
+  frozen speed is still read as a speed.
+- **Details:** `CLAUDE.md` Invariants ("Liveness is per device", "NaN means unknown");
+  footer dot rules in `ui-layout.md`.
+
+---
+
 ## Responsibilities
 
 ### D19: Wiring split: Juan inside the dashboard, Valentina car side
@@ -364,6 +427,8 @@ Move each one into an entry above once it is answered.
 | LV bus voltage and connection point for the competition car | Electrical team | 5 Mar 2027 |
 | Connector family for power and the shell separation point | Dashboard team, electrical | 5 Mar 2027 |
 | Mount concept: position against the vision envelope, bracket, enclosure | Dashboard team, mechanics | Before Static Scrutineering, 16 Aug 2027 |
+| Should a VCU warning or refused request (`VCUError`) raise a driver alert, or only the VCU dot | VCU owner, dashboard team | Before driving with the dashboard |
+| Blinker and hazard message: ID and layout ("indicator requested" is enough) | Lights owner | Static Scrutineering, 16 Aug 2027 (Reg. 2.25.1) |
 
 The competition questions come from `hardware/wiring.md` §5.
 

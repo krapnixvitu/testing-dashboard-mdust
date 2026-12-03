@@ -29,6 +29,12 @@ Values with no hardware behind them read as unknown, not as zero. BMS readouts
 show `--` with a grey dot, and an unreported gear dims all three of D/N/R. A
 zero that looks like a measurement is worse than an obvious blank.
 
+Motor-controller readings are **NaN until the controller is first heard**, and the
+decoder passes a NaN the controller sends straight through rather than replacing it.
+QML treats anything non-finite as unknown, and the race screen also blanks every
+motor-controller value while `motorValid` is false (see Watchdogs below), so a
+controller that has gone quiet shows `--` rather than its last numbers.
+
 ## 2) Build + Run
 
 ### Configure
@@ -75,15 +81,20 @@ cmake -B build -DBUILD_TESTING=ON
 ctest --test-dir build
 ```
 
-Three suites, all runnable on Windows:
+Four suites, all runnable on Windows:
 - `test_decoder` — frame decoding for every supported message, plus malformed
-  input and NaN/infinity handling.
-- `test_vehicledata` — gear and hazard source ownership, BMS validity gating, CAN
-  health watchdog, derived power, and that no ESS alert fires while the limits are unset.
+  input, short frames, and NaN/infinity passed through unchanged.
+- `test_vehicledata` — gear and hazard source ownership, BMS validity gating, the
+  per-device watchdogs (a drive command alone must not keep the motor dot alive),
+  readings unknown until heard, gear and pedal from VCU frames, derived power with NaN
+  kept out of the averages, and that no ESS alert fires while the limits are unset.
 - `test_bms_decoder` — big-endian byte placement for every BMS frame, signed current
-  and sub-zero temperatures, and identifiers that must not decode.
+  and sub-zero temperatures, short frames, and identifiers that must not decode.
+- `test_vcu_decoder` — every VCU frame the dashboard reads, checked against the golden
+  bytes in the VCU repo's own tests, plus short frames and the sender split (which IDs
+  the VCU transmits, which it only receives).
 
-Both decoders deliberately have no Qt and no socket dependencies, which is what
+The decoders deliberately have no Qt and no socket dependencies, which is what
 makes decoding testable without hardware or a CAN bus.
 
 ## 3) Runtime Architecture
@@ -101,9 +112,10 @@ File: `main.cpp`
 
 | File | Responsibility |
 | :--- | :--- |
-| `VehicleData.h/.cpp` | The `QObject` QML binds to. Holds all telemetry as `Q_PROPERTY`, computes derived values, runs the bus watchdog. |
-| `WaveSculptorDecoder.h/.cpp` | Pure function: CAN ID + 8 bytes → `DecodedFrame`. No Qt, no sockets. |
+| `VehicleData.h/.cpp` | The `QObject` QML binds to. Holds all telemetry as `Q_PROPERTY`, computes derived values, runs the bus and per-device watchdogs. |
+| `WaveSculptorDecoder.h/.cpp` | Pure function: CAN ID + payload + DLC → `DecodedFrame`. No Qt, no sockets. |
 | `BmsDecoder.h/.cpp` | The same for the Lithium Balance BMS. Extended 29-bit IDs, big-endian payloads. |
+| `VcuDecoder.h/.cpp` | The same for the VCU: `VCUPedalState` `0x600` (DLC 7), `VCUError` `0x603` (DLC 8), `VCUState` `0x604` (DLC 6). Little endian. Also says which IDs in `0x600`–`0x607` the VCU itself transmits. |
 | `BmsLimits.h` | ESS thresholds and alert bits, all unset until the BMS Operational Limits are exported. |
 | `SocketCanReader.h/.cpp` | Opens a raw CAN socket, installs a kernel filter, reads frames via `QSocketNotifier`. Linux only. |
 | `VehicleSimulator.h/.cpp` | Timer-driven synthetic drive cycle. Replaced the old `MockBackend.qml`. |
@@ -125,6 +137,7 @@ File: `CMakeLists.txt`
                      /            |  context property `backend`
   WaveSculptorDecoder  (standard, little endian)
   BmsDecoder           (extended, big endian)
+  VcuDecoder           (standard, little endian, short frames)
                                 v
                           qml/Main.qml
                                 |  Loader
@@ -137,20 +150,40 @@ File: `CMakeLists.txt`
 ### Ingest path (real CAN)
 1. `SocketCanReader` is woken by `QSocketNotifier` when a frame arrives.
 2. The kernel has already dropped anything outside the accepted ID ranges **and frame
-   formats** — standard `0x400`-`0x41F` / `0x500`-`0x51F`, extended `0x100`-`0x107`.
-3. The reader branches on `CAN_EFF_FLAG`: extended frames go to `bms::decode()`,
-   standard ones to `ws22::decode()`. Routing on the flag rather than the identifier
-   matters because the two decoders read bytes in opposite directions, so a
-   misrouted frame decodes to plausible nonsense instead of failing.
-4. `VehicleData::applyDecodedFrame()` or `applyDecodedBmsFrame()` stores the values,
-   recomputes derived figures, emits change signals, and pets the watchdog.
+   formats** — standard `0x400`-`0x41F` / `0x500`-`0x51F` (motor controller and the
+   commands sent to it), `0x600`-`0x607` (VCU), `0x708`-`0x70F` (GPS), and extended
+   `0x100`-`0x107` (BMS). Error and remote frames are skipped. **Short frames are
+   kept**: `VCUPedalState` is 7 bytes and `VCUState` 6, and each decoder refuses a frame
+   shorter than its own message instead.
+3. The reader branches on `CAN_EFF_FLAG`: extended frames go to `bms::decode()`.
+   Standard frames are routed by range: the motor controller's to `ws22::decode()`, the
+   VCU block to `vcu::decode()`, GPS to `noteGpsFrame()`, and anything else (the
+   `0x501` drive command, for instance) to `noteBusFrame()`. Routing on the flag first
+   matters because the decoders read bytes in different directions, so a misrouted
+   frame decodes to plausible nonsense instead of failing.
+4. `VehicleData::applyDecodedFrame()`, `applyDecodedBmsFrame()` or
+   `applyDecodedVcuFrame()` stores the values, recomputes derived figures, emits change
+   signals, and pets the bus watchdog plus that device's own.
 5. QML bindings update automatically.
 
-### Two watchdogs
-`canHealthy` uses a **500 ms** window, paced by the motor controller's 200 ms
-broadcasts, and drives the CAN dot. `bmsValid` uses a separate **3 s** window because
-the BMS broadcasts every 900-1100 ms; sharing the faster watchdog would blank the pack
-readouts constantly. Both are disabled in simulator mode.
+### Watchdogs
+
+Liveness is per device. "Some frame arrived" says nothing about the motor controller:
+the VCU sends it a drive command (`0x501`) every 10 ms whether it is alive or not.
+
+| Property | Window | Petted by | On expiry |
+| :--- | :--- | :--- | :--- |
+| `canHealthy` (CAN dot) | 500 ms | any accepted frame | false |
+| `motorValid`, `motorStatus` | 1 s | frames from `0x400`-`0x41F` only | `motorValid` false, status Fault; the race screen blanks the motor-controller values |
+| `vcuStatus` | 1 s | frames the VCU itself sends (`0x600`, `0x603`-`0x605`) | Fault; gear, pedal and one-pedal state cleared to unknown |
+| `gpsStatus` | 3 s | `0x708`-`0x70F` | Fault |
+| `bmsValid` | 3 s | BMS frames | false |
+
+A device never heard reports `Unknown` (grey); one heard and then lost reports `Fault`
+(red). The BMS window is longer because it broadcasts every 900-1100 ms, GPS's because
+its rate is not yet known. In simulator mode the motor, VCU and GPS watchdogs are
+stopped and the simulator stands in for the motor controller and the VCU; GPS and
+telemetry stay `Unknown`.
 
 ### Derived values
 Computed in `VehicleData::recomputeDerived()`, not in QML, so there is one
@@ -161,17 +194,25 @@ authoritative definition:
   twitchy to act on. An average rather than a snapshot, so a transient spike cannot be
   frozen on screen for a whole window. `netPower` itself stays instantaneous, because
   efficiency and telemetry both want the real thing.
-- `efficiency` = Wh per km, from amp-hours, voltage and distance
+- `efficiency` = a smoothed bus-side Wh per km, updated only above 5 km/h
+
+A NaN input (motor controller not yet heard, or a NaN it sent) is kept out of the
+power average and the efficiency smoothing; a 10 s window with no finite sample
+publishes NaN, which the screen shows as `--`.
 
 ### Device status
 `VehicleData::DeviceStatus` is a four-state enum — `Unknown`, `Healthy`, `Warning`,
-`Fault` — backing the footer dots for VCU, GPS and telemetry. An enum rather than a
-bool because the per-device colour rules are still being decided, and adding an amber
-state should not mean reshaping the data model. None of the three has a source yet, so
-all three report `Unknown` and render grey.
+`Fault` — backing the footer dots for MOTOR, VCU, GPS and telemetry. An enum rather
+than a bool so an amber state can be added without reshaping the data model.
 
-`canHealthy`, `bmsValid`/`bmsFault` and the motor dot predate it and are left alone;
-migrating them is a tidy-up for when the colour semantics are actually settled.
+- `motorStatus` — liveness only (see Watchdogs).
+- `vcuStatus` — liveness, plus Fault on a non-zero `VCUError` error code or the VCU
+  reporting its FAULT state. Warnings and refused requests are stored
+  (`vcuWarningCode`) but do not change the dot.
+- `gpsStatus` — liveness only; nothing is decoded from the GPS frames.
+- `telemetryStatus` — no source; always `Unknown`.
+
+`canHealthy` and `bmsValid`/`bmsFault` predate the enum and are left alone.
 
 ### Resolution independence
 
@@ -208,9 +249,16 @@ over-current warn first because the driver can recover them by lifting off;
 under-temperature is warning-only.
 
 ### Gear ownership
-`setDriveMode()` **rejects writes unless the backend is in simulator mode.**
-Gear is selected elsewhere in the car and announced over CAN; the dashboard only
-displays it. Keyboard gear input is development-only fake data, so it is
+Gear comes from the VCU's `VCUState` (`0x604`): direction 1 / 0 / −1 is D / N / R,
+anything else is unknown and dims all three letters. The same frame's drive mode sets
+`onePedalActive` (mode 3, `CUSTOM_CONTROL`), which the pedal bar needs. Pedal travel
+comes from `VCUPedalState` (`0x600`); `pedalValid` follows its `ACCELERATOR_OK` flag,
+because the VCU reports 0 for a faulty accelerator. Layouts are the canbus repo's
+`json/messages.json`; meaning and timing are `docs/vcu-can-spec.md` in the VCU repo.
+
+`setDriveMode()` — the QML-writable path — **rejects writes unless the backend is in
+simulator mode.** Gear is selected elsewhere in the car and announced over CAN; the
+dashboard only displays it. Keyboard gear input is development-only fake data, so it is
 accepted from the simulator and ignored on a live bus. The rule lives in C++
 rather than QML so there is a single place it can be enforced.
 
@@ -222,9 +270,7 @@ keypress must not be able to assert it on a live bus. `H` is development-only in
 While hazard is engaged the simulator drives **both** blinkers in sync, overriding
 the turn-signal cycle.
 
-A real gear message is **not yet decoded** — the protocol is still being agreed
-with the driver-controls and ECU owners. Until then a live bus reports no gear,
-and the UI dims all three letters.
+No blinker or hazard message is decoded yet, so on a live bus neither ever lights.
 
 ## 5) Component Responsibilities
 
@@ -261,7 +307,9 @@ and the UI dims all three letters.
 - Swaps the speed for the team logo via a QML state machine while in **Neutral and
   below 5 km/h**, hiding it again above 6 km/h. The 1 km/h gap is hysteresis: a single
   threshold would let a jittering speed reading flicker the logo against the speed
-  number. Gear has no live source, so this never triggers on a real bus yet.
+  number.
+- `speedValid` (bound to `backend.motorValid`) shows `--` instead of the speed. It
+  defaults to `true` so `DebugDashboard`, which does not set it, is unchanged.
 - Contains the retired speed arc, tick marks and RPM readout, all
   `visible: false`
 
@@ -273,12 +321,16 @@ and the UI dims all three letters.
   waiting for one binding change
 - Power binds to `netPowerAveraged`, the 10 s mean, not the instantaneous value
 - Pack current is still passed in but no longer displayed
+- `valid` (bound to `backend.motorValid`) blanks battery, voltage, power and efficiency
+  to `--` and hides the battery fill; a non-finite value does the same per readout.
+  Defaults to `true` for `DebugDashboard`
 
 ### `qml/TempBar.qml`
 - MOTOR and PACK temperature rows only, in the **top half** of the card
 - Keeps `_blockH` at a quarter of the card rather than dividing by the row count, so the
   rows stay their original size and the bottom half is held open for a planned addition
-- Gates the PACK row behind `bmsValid`
+- Gates the PACK row behind `bmsValid`, and the MOTOR row behind `motorValid` and a
+  finite reading
 
 ### `qml/TempReadout.qml`
 - Reusable single temperature row: label, status dot, value
@@ -291,9 +343,11 @@ and the UI dims all three letters.
 
 ### `qml/PedalBar.qml`
 - Vertical one-pedal-drive pedal position bar, in the centre card right of the speed
-- Three fixed zone bands (regen 0-20 %, coast 20-50 %, drive 50-100 %) drawn as three
-  rectangles using per-corner radius, with a white marker travelling the full height
-- `active` gates the whole component; bound to `driveMode === "D"` so it is Drive-only
+- Three fixed zone bands (regen 0-25 %, coast 25-35 %, drive 35-100 %, the VCU's
+  full-speed one-pedal curve) drawn as three rectangles using per-corner radius, with a
+  white marker travelling the full height
+- `active` gates the whole component: Drive, the VCU in one-pedal mode
+  (`onePedalActive`), and its accelerator reported healthy (`pedalValid`)
 - The marker centre travels `[thickness/2, height - thickness/2]` rather than the raw
   0-100 range, so it sits flush at both ends instead of hanging half outside the track
 - The reveal is a **wipe**, not a squash: a clipping `Item` grows from the bottom while
@@ -436,23 +490,31 @@ for testing, via `W` and `C`.
    against the ESP32 simulator project's `protocol.hpp`, whose struct field order is
    misleading.
 3. **Confirm the ID falls inside the kernel filter ranges, and that the frame format
-   matches** — currently standard 11-bit `0x400`–`0x41F` and `0x500`–`0x51F`, plus
-   extended 29-bit `0x100`–`0x107` for the BMS. Outside them the frame is dropped by
-   the kernel and never arrives, with no error. The masks include `CAN_EFF_FLAG`, so a
-   standard entry will not match an extended frame sharing its low bits, or vice versa.
-   See `docs/concepts.md` and `src/SocketCanReader.cpp`.
+   matches** — currently standard 11-bit `0x400`–`0x41F`, `0x500`–`0x51F`,
+   `0x600`–`0x607` and `0x708`–`0x70F`, plus extended 29-bit `0x100`–`0x107` for the
+   BMS. Outside them the frame is dropped by the kernel and never arrives, with no
+   error. The masks include `CAN_EFF_FLAG`, so a standard entry will not match an
+   extended frame sharing its low bits, or vice versa. See `docs/concepts.md` and
+   `src/SocketCanReader.cpp`.
 
    A BMS message goes in `src/BmsDecoder.cpp` instead, and is **big endian** — see
    `docs/reference/LithiumBalance_BMS_CAN_Reference.md` §1 for the bit-to-byte mapping.
-4. Store it in `VehicleData::applyDecodedFrame()` and add a `Q_PROPERTY`.
+   A VCU message goes in `src/VcuDecoder.cpp`, laid out per the canbus repo's
+   `json/messages.json`, with its own DLC constant: VCU frames are often shorter than
+   8 bytes.
+4. Store it in the matching `VehicleData::applyDecoded…Frame()` and add a
+   `Q_PROPERTY`. If it comes from a new device, give that device its own watchdog
+   rather than relying on `canHealthy`.
 5. Add a decoder unit test.
 
 ### Outstanding integrations
-- **Gear** — blocked on the ECU/driver-controls protocol. The UI, the unknown
-  state and the write-rejection rule are already in place; only decoding and an
-  internal setter that bypasses the simulator guard are missing.
+- **Blinkers and hazard** — no message yet; blocked on the lights owner. The arrows,
+  the hazard triangle and the write-rejection rule are in place.
 - **BMS** — decoded (`0x100`–`0x102`). `bmsFault` still has no source, and the
   ESS thresholds are unset; see `docs/regulatory-compliance.md` §2.
+- **VCU warnings and refusals** — decoded and stored, not displayed. Whether they
+  deserve a driver alert is open (`docs/decisions.md`, Open).
+- **GPS** — liveness only.
 
 ### Replacing keyboard input with hardware
 Keys are handled in one place, `Main.qml`'s `Keys.onPressed`. GPIO or CAN inputs
@@ -477,6 +539,11 @@ this: the problem is that Debug injects nothing, not that there were two palette
 Either give it the same plumbing or retire it.
 
 **Alert logic is duplicated** across the two dashboards (see §6).
+
+**Motor-controller alerts are not gated on `motorValid`.** After the controller goes
+quiet, the temperature and error-flag alerts keep evaluating its last values, so a
+warning raised just before the loss stays up. Left alone because the logic is
+duplicated in Debug; fix both when the duplication goes.
 
 ### Dead code
 Decoded and plumbed through, but not displayed anywhere:

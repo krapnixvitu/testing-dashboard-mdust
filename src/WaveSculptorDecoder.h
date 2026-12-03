@@ -6,10 +6,14 @@ namespace ws22 {
 
 constexpr uint32_t kMotorControllerBase = 0x400;
 
-// Driver controls device. Gear selection is broadcast from here by a separate
-// computer; the dashboard only reads and displays it, never commands it.
-// The exact message ID is not defined yet.
+// Commands TO the motor controller: the VCU's drive command (0x501, every
+// 10 ms) and power command (0x502). The dashboard decodes none of them; they
+// only show that the bus is alive. Gear comes from the VCU's own status frame
+// (VcuDecoder.h), not from here.
 constexpr uint32_t kDriverControlsBase = 0x500;
+
+// Every broadcast frame is 8 bytes.
+constexpr uint8_t kFrameLength = 8;
 
 constexpr uint32_t kIdIdentification   = kMotorControllerBase + 0x00;
 constexpr uint32_t kIdStatus           = kMotorControllerBase + 0x01;
@@ -86,9 +90,13 @@ struct DecodedFrame {
 // Decodes a single WaveSculptor22 broadcast frame.
 //
 // Pure: depends only on its arguments, touches no I/O, holds no state.
-// `data` must point to at least 8 bytes. Frames outside the motor controller
-// range, or ones the dashboard does not consume, return FrameKind::Unknown.
-DecodedFrame decode(uint32_t canId, const uint8_t *data);
+// `data` must point to `dlc` bytes. Frames shorter than 8 bytes, frames outside
+// the motor controller range, and ones the dashboard does not consume return
+// FrameKind::Unknown.
+//
+// Non-finite floats (NaN, Inf) are returned as they arrived, never replaced by
+// a number: the controller sends them when it does not know.
+DecodedFrame decode(uint32_t canId, const uint8_t *data, uint8_t dlc);
 
 // True when `canId` is one of the motor controller broadcast IDs.
 bool isMotorControllerFrame(uint32_t canId);

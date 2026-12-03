@@ -35,7 +35,7 @@ Qt 6.10.1 lives at `Z:\Qt\6.10.1\mingw_64` and MinGW 13.1.0 at
 cmake -B build -G "MinGW Makefiles" -DBUILD_TESTING=ON
 cmake --build build
 ./build/SolarDashboard.exe --simulate
-ctest --test-dir build --output-on-failure    # tests: decoder, vehicledata, bmsdecoder
+ctest --test-dir build --output-on-failure    # tests: decoder, vehicledata, bmsdecoder, vcudecoder
 ```
 
 `build.ps1` is the fast inner loop: it kills any running instance, rebuilds, and
@@ -77,6 +77,7 @@ Development keyboard controls are tabulated in `docs/ui-layout.md`.
 | `src/VehicleData.h/.cpp` | The `QObject` QML binds to. All telemetry as `Q_PROPERTY`, derived values, bus watchdog. |
 | `src/WaveSculptorDecoder.h/.cpp` | Pure function: CAN ID + 8 bytes → `DecodedFrame`. No Qt, no sockets, which is what makes it testable on Windows. |
 | `src/BmsDecoder.h/.cpp` | Same shape for the Lithium Balance BMS: extended IDs `0x100`–`0x102`, big-endian payloads. |
+| `src/VcuDecoder.h/.cpp` | Same shape for the VCU: gear (`VCUState` `0x604`), pedal (`VCUPedalState` `0x600`), faults (`VCUError` `0x603`). Little endian, frames shorter than 8 bytes. |
 | `src/BmsLimits.h` | ESS thresholds and alert bits. **All limits are unset (NaN) until the BMS Operational Limits are exported**, so no ESS alert can fire; `essLimitsConfigured` reports that. |
 | `src/SocketCanReader.h/.cpp` | Raw CAN socket, kernel filter, `QSocketNotifier`. Linux only. |
 | `src/VehicleSimulator.h/.cpp` | Timer-driven synthetic drive cycle. All platforms. |
@@ -92,21 +93,38 @@ they are written down.
 - **Absent data is never rendered as a plausible number.** No source ⇒ `--` and a grey
   dot; an unreported gear dims all three of D/N/R rather than guessing. A zero that
   looks like a measurement is the exact failure mode this project is designed against.
-  See the `*Valid` gates in `src/VehicleData.h:49-54`.
-- **Gear is owned by CAN, not by the dashboard.** `VehicleData::setDriveMode()`
-  (`src/VehicleData.cpp:277`) returns early unless the backend is simulator-fed.
-  Keyboard gear input is development-only fake data. The rule lives in C++ so there is
-  one authoritative place to enforce it — do not add a QML-side bypass.
+  The gates are the `*Valid` properties in `src/VehicleData.h` (`motorValid`,
+  `bmsValid`, `pedalValid`), and **NaN means unknown**: motor-controller readings start
+  as NaN, decoders pass a NaN from the device through rather than replacing it, and QML
+  renders anything non-finite as `--`. Never "sanitise" NaN to 0.
+- **Liveness is per device, not per bus.** `canHealthy` only says *some* frame arrived;
+  the VCU's drive command (`0x501`) arrives every 10 ms whether the motor controller is
+  alive or not. A device's dot and its readings follow frames from **that device's own
+  IDs** (`motorValid`, `vcuStatus`, `bmsValid`).
+- **Gear is owned by CAN, not by the dashboard.** It comes from `VCUState` (`0x604`).
+  `VehicleData::setDriveMode()` — the QML-writable path — returns early unless the backend
+  is simulator-fed. Keyboard gear input is development-only fake data. The rule lives in
+  C++ so there is one authoritative place to enforce it — do not add a QML-side bypass.
+- **The dashboard only listens.** `VCUConfig` (`0x601`) and `DashboardRegen` (`0x602`)
+  come from the physical driver dashboard; the Pi never transmits.
 - **A new CAN ID must land inside the kernel filter ranges, and match the frame
-  format.** Currently standard 11-bit `0x400`–`0x41F` and `0x500`–`0x51F`, plus
-  **extended 29-bit** `0x100`–`0x107` for the BMS (`src/SocketCanReader.cpp`). Outside
-  them the kernel drops the frame before the process wakes: no error, no log line, and
-  `candump` still shows it because it opens its own unfiltered socket. Widen the filter
-  or the frame is invisible forever. Explained from scratch in `docs/concepts.md` §1.
-- **The two decoders read bytes in opposite directions.** The WaveSculptor is little
-  endian, the BMS is big endian, so handing a frame to the wrong one yields plausible
-  nonsense rather than an error. `SocketCanReader` routes on `CAN_EFF_FLAG`, not on the
-  identifier alone — an extended and a standard frame can share the same low bits.
+  format.** Currently standard 11-bit `0x400`–`0x41F`, `0x500`–`0x51F`, `0x600`–`0x607`
+  (VCU) and `0x708`–`0x70F` (GPS), plus **extended 29-bit** `0x100`–`0x107` for the BMS
+  (`src/SocketCanReader.cpp`). Outside them the kernel drops the frame before the process
+  wakes: no error, no log line, and `candump` still shows it because it opens its own
+  unfiltered socket. Widen the filter or the frame is invisible forever. Explained from
+  scratch in `docs/concepts.md` §1.
+- **Frames are not all 8 bytes.** `VCUPedalState` is DLC 7 and `VCUState` DLC 6. The
+  reader must not drop short frames (it used to, which hid gear and pedal entirely);
+  each decoder takes the DLC and refuses a frame shorter than its own message.
+- **The decoders read bytes in different directions.** The WaveSculptor and the VCU are
+  little endian, the BMS is big endian, so handing a frame to the wrong one yields
+  plausible nonsense rather than an error. `SocketCanReader` routes on `CAN_EFF_FLAG`
+  first, not on the identifier alone — an extended and a standard frame can share the
+  same low bits.
+- **The VCU's spec-of-record is the team's canbus repo** (`json/messages.json`, layouts)
+  **plus `docs/vcu-can-spec.md` in the vehicle-control-unit repo** (meaning, timing). The
+  pedal bar's zone boundaries mirror the VCU's `vehicle_config.hpp`; change them together.
 - **The protocol spec-of-record is `docs/reference/WaveSculptor22_CAN_Protocol_Reference.md`,
   never the ESP32 simulator project's `protocol.hpp`.** That file declares struct fields
   in the opposite order to the wire, systematically, so a whole-struct `memcpy` silently
@@ -192,11 +210,6 @@ light up as soon as a source exists:
 - **Blinker and hazard state** — no message decoded, so on a live bus the arrows and
   hazard triangle never light. This is the largest compliance gap (Reg. 2.25.1). Blocked
   on the lights owner; an "indicator requested" signal is sufficient.
-- **Gear message** — byte layout not yet agreed with the ECU (ESP32) and
-  driver-controls (Arduino) owners.
-- **Pedal position** — `pedalPercent` feeds the one-pedal-drive bar in the centre
-  card. Read-only by design, and doubly blocked: the bar needs gear too, so it is
-  hidden on a real bus until both land.
 - **BMS** — the Lithium Balance n-BMS is decoded (`0x100`–`0x102`). Remaining: the **ESS
   thresholds in `src/BmsLimits.h` are unset** until the BMS **Operational Limits** view is
   exported (`docs/reference/LithiumBalance_BMS_CAN_Reference.md` §5a), and `BmsLimits.h`

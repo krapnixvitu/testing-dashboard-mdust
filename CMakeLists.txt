@@ -17,6 +17,8 @@ qt_add_executable(SolarDashboard
     src/BmsDecoder.h
     src/BmsDecoder.cpp
     src/BmsLimits.h
+    src/VcuDecoder.h
+    src/VcuDecoder.cpp
     src/VehicleData.h
     src/VehicleData.cpp
     src/VehicleSimulator.h
@@ -85,6 +87,7 @@ if(BUILD_TESTING)
         src/VehicleData.cpp
         src/WaveSculptorDecoder.cpp
         src/BmsDecoder.cpp
+        src/VcuDecoder.cpp
     )
     target_link_libraries(test_vehicledata PRIVATE Qt6::Core)
 
@@ -99,4 +102,14 @@ if(BUILD_TESTING)
     set_target_properties(test_bms_decoder PROPERTIES AUTOMOC OFF)
 
     add_test(NAME bmsdecoder COMMAND test_bms_decoder)
+
+    # VCU status frames: gear, pedal, VCU health. Pure C++ again; its cases are
+    # the VCU repository's own golden bytes.
+    add_executable(test_vcu_decoder
+        tests/test_vcu_decoder.cpp
+        src/VcuDecoder.cpp
+    )
+    set_target_properties(test_vcu_decoder PROPERTIES AUTOMOC OFF)
+
+    add_test(NAME vcudecoder COMMAND test_vcu_decoder)
 endif()

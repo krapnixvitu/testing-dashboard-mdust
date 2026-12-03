@@ -3,7 +3,9 @@
 - App entry: `main.cpp` loads `qrc:/SolarDashboard/qml/Main.qml`.
 - QML files are packaged via `qt_add_qml_module` in `CMakeLists.txt`.
 - `VehicleData` (C++, `src/`) is the data source, exposed to QML as the context property `backend`.
-- Two decoders: `WaveSculptorDecoder` (standard 11-bit IDs, little endian) and `BmsDecoder` (extended 29-bit IDs, big endian). `SocketCanReader` routes on `CAN_EFF_FLAG`.
+- Three decoders: `WaveSculptorDecoder` (standard 11-bit IDs, little endian), `BmsDecoder` (extended 29-bit IDs, big endian) and `VcuDecoder` (standard IDs `0x600`–`0x607`, little endian, **frames of 6 and 7 bytes**). `SocketCanReader` routes on `CAN_EFF_FLAG`, then on the sender's ID range; each decoder refuses a frame shorter than its message.
+- Liveness is per device: `canHealthy` is "any frame in 500 ms", `motorValid` is "a frame from the motor controller's own range in 1 s". Motor-controller readings start as NaN (never heard) and the race screen shows `--` for anything non-finite or from a silent controller.
+- Gear (`VCUState`, `0x604`) and pedal position (`VCUPedalState`, `0x600`) come from the VCU. Layouts: the canbus repo's `json/messages.json`; meaning: `docs/vcu-can-spec.md` in the VCU repo. The dashboard only listens.
 - ESS thresholds live in `src/BmsLimits.h` and are unset (NaN) until the BMS Operational Limits are exported, so no ESS alert can fire yet.
 - It is fed by `SocketCanReader` (Linux, real CAN) or `VehicleSimulator` (mock); QML cannot tell which.
 - `MockBackend.qml` was deleted in Phase 2; its drive-cycle logic moved into `VehicleSimulator`.
@@ -20,10 +22,11 @@
   - `AlertBanner.qml`: bottom alert banner over the footer, both severities
   - `WarningTriangle.qml`: the warning triangle, drawn (U+26A0 is a colour emoji on Windows)
   - `ArrowIndicator.qml` / `HazardIndicator.qml`: blinker arrows and the hazard triangle
-  - `PedalBar.qml`: one-pedal-drive pedal position, in the centre card. Drive only, and
-    hidden on a real bus because neither gear nor pedal position has a CAN source yet
+  - `PedalBar.qml`: one-pedal-drive pedal position, in the centre card. Shown in Drive,
+    with the VCU in one-pedal mode and its accelerator reported healthy. Zones 25 / 35 %
+    follow the VCU's `vehicle_config.hpp`
 - Build: `cmake -B build -G "MinGW Makefiles"` then `cmake --build build`. Qt 6.10.1 is at `Z:/Qt/6.10.1/mingw_64` and already on `PATH`.
-- Tests: `cmake -B build -DBUILD_TESTING=ON` then `ctest --test-dir build`. Three suites: `decoder`, `vehicledata`, `bmsdecoder`.
+- Tests: `cmake -B build -DBUILD_TESTING=ON` then `ctest --test-dir build`. Four suites: `decoder`, `vehicledata`, `bmsdecoder`, `vcudecoder`.
 - Flags: `--can-interface <name>` (default `can0`), `--simulate` to force the simulator, `--kiosk` for borderless fullscreen with the cursor hidden (in-car display; `Esc` quits, only wired up in this mode), `--panel 5in|7in` to lock the window to a candidate display's exact geometry.
 - Windows has no SocketCAN, so it always falls back to the simulator.
 - Alerts never cover speed, gear or the indicators while moving. The old top banner

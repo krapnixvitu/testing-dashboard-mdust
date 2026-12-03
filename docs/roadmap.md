@@ -34,6 +34,9 @@ procedure and open questions: **`docs/hardware/mvp-week48-plan.md`**.
 - ☐ Debug dashboard rebuilt, keeping speed, indicators, hazard and ESS warnings visible
 - ☐ Kiosk autostart at boot (pulled forward from Stage 5)
 - ☐ Remove lap mode
+- ✅ Race screen ready for the real bus (3 Dec): the kernel filter admits the VCU and GPS
+  ranges and short frames; gear, pedal and VCU health decoded from the VCU; each footer
+  dot follows its own device; motor-controller readings show `--` when it is silent
 - ☐ Listen-only on the car's bus, then the dashboard live
 
 ## Phase 1 (Complete) — QML design and mocking
@@ -42,8 +45,8 @@ procedure and open questions: **`docs/hardware/mvp-week48-plan.md`**.
 
 ## Phase 2 (Complete) — C++ backend
 - ✅ `VehicleData` (C++) is the single backend; `MockBackend.qml` is gone.
-- ✅ WaveSculptor22 and Lithium Balance BMS decoding, each a pure function with no Qt or
-  socket dependency, so both are unit-tested on Windows.
+- ✅ WaveSculptor22, Lithium Balance BMS and VCU decoding, each a pure function with no
+  Qt or socket dependency, so all three are unit-tested on Windows.
 - ✅ `SocketCanReader` reads real CAN on Linux; `VehicleSimulator` drives a mock cycle
   everywhere. Only `SocketCanReader` is `#ifdef Q_OS_LINUX`.
 - ✅ Values with no hardware behind them read as unknown (`--`, grey dots, dimmed gear),
@@ -147,14 +150,11 @@ Status per item is in `docs/regulatory-compliance.md`; the rules are in
 
 ## Blocked on other teams
 - **Blinker and hazard state** — the lights owner. See above.
-- **Pedal position.** `PedalBar.qml` draws accelerator travel against the three
-  one-pedal-drive zones; `VehicleData::pedalPercent` is read-only so nothing in the UI can
-  invent a value. No message carries it yet, and the bar also needs gear, so on a real bus
-  it is **doubly blocked**. Settle it with the gear and blinker protocol — same owners.
-  The zone percentages also need confirming against the VCU.
-- **Gear message.** Under discussion with the ECU (ESP32) and driver-controls (Arduino)
-  owners. Agreed so far: the ECU owns gear state and broadcasts it periodically. Byte
-  layout not fixed, so nothing is decoded.
+- ✅ **Gear and pedal position — unblocked 3 Dec 2026.** The VCU's interface v2 carries
+  both: gear from `VCUState` (`0x604`), accelerator travel from `VCUPedalState`
+  (`0x600`). Decoded by `src/VcuDecoder.cpp` against the canbus repo's
+  `json/messages.json`. The pedal bar's zones now match the VCU's 25 / 35 % curve.
+  See `docs/decisions.md` D23–D25.
 - **BMS.** Decoded (extended IDs `0x100`–`0x102`). Remaining: the Operational Limits
   export (above), and **`bmsFault` has no source** — enable **Data ID 34 (`STATUS`)**
   during the pack rebuild, or confirm the `0x200` error frames are transmitting. See
@@ -169,7 +169,12 @@ Status per item is in `docs/regulatory-compliance.md`; the rules are in
 - Finish Stage 1 on the Pi, then Stage 2 (`vcan0`) before touching hardware.
 - Restructure `BmsLimits.h` for charge/discharge limits.
 - Start the Phase 4 wiring design from `docs/hardware/wiring.md`.
-- Settle the gear / blinker / pedal protocol with the ECU and driver-controls owners.
+- Settle the blinker and hazard message with the lights owner. (Gear and pedal are
+  settled: they come from the VCU.)
+- On the Pi: confirm the VCU is transmitting (`candump can0,600:7F8`) and that the gear
+  on screen follows it — `candump` bypasses the dashboard's filter, so only the screen
+  proves the filter. Then check the MOTOR dot goes red when the motor controller is
+  powered down while the VCU keeps talking.
 - ✅ **Driver-focus pass (2026-09-07).** Engineer data stripped off the screen (controller
   temperature, pack ΔV, pack current, controller limit summary), warnings kept. Battery as
   a percentage, POWER as a 10 s average, six liveness dots in the footer.
@@ -185,6 +190,22 @@ Status per item is in `docs/regulatory-compliance.md`; the rules are in
   full-screen takeover when stopped; the debug view takes over at any speed.
 - **Dead plumbing.** DSP board temperature, bus current, amp-hours and motor RPM are
   decoded and passed into components that no longer display them.
+- **Motor-controller alerts can outlive the motor controller.** When it goes silent the
+  readings blank to `--`, but the alert logic still evaluates the last temperatures and
+  error flags, so a warning raised just before the loss stays up. (Before it is ever
+  heard the values are NaN and every comparison is false, so nothing fires.) The alert
+  logic is duplicated in Debug, so it was left alone on 3 Dec. Gate it on `motorValid`
+  when the duplication goes.
+- **VCU warnings and refusals are decoded but not shown.** `vcuWarningCode`, and the
+  refused request behind `VCUError`, reach `VehicleData`; the race screen shows only the
+  VCU dot, red on an error code or the FAULT state. Whether a refusal (for example a gear
+  change refused above the speed limit) deserves a driver alert is an open question for
+  the VCU owner.
+- **The pedal bar's zones are the full-speed values.** The VCU shrinks the regen zone
+  below 10 km/h and the coast zone below 5 km/h; the bar does not, so at walking pace the
+  marker can sit in "regen" while the car is actually coasting or driving.
+- **GPS is liveness only.** Frames in `0x708`–`0x70F` light the GPS dot; nothing is
+  decoded from them.
 - **The pedal bar's coast/drive boundary is dark-on-dark.** Coast (`#454545`) and drive
   (`#007766`) differ by hue rather than brightness. The real test is the panel in direct
   outback sun.

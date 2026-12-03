@@ -9,6 +9,10 @@ Item {
     property real heatsinkTemp: 38.0   // °C
     property real dspBoardTemp: 32.0   // °C
     property int limitFlags: 0x0000    // 16-bit limit flags
+    // Bind to backend.motorValid. While the motor controller is silent the
+    // motor temperature reads "--" with a grey dot, not its last value.
+    // Defaults true so a parent that does not bind it keeps its old behaviour.
+    property bool motorValid: true
 
     // BMS-sourced. Inert until a BMS is identified and decoded.
     property real packTemp: 0.0        // °C
@@ -62,6 +66,7 @@ Item {
             uiScale: root.uiScale
             label: "MOTOR"
             value: root.motorTemp
+            valid: root.motorValid && isFinite(root.motorTemp)
             dotColor: root._tempColor(root.motorTemp, 80, 100)
             textColor: root.textColor
         }

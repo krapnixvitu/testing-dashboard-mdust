@@ -19,7 +19,14 @@ Item {
     // One predicate, one owner.
     property bool logoVisible: false
     property real targetDeltaTime: 0.0  // seconds (driver time - ghost time)
-    
+
+    // Bind to backend.motorValid. Speed is a Reg. 2.25.1 item, and with no
+    // live source the honest reading is "--", never a 0 that says "stopped".
+    // A non-finite speed (never heard) reads "--" whatever this is. Defaults
+    // true so a parent that does not bind it keeps its old behaviour.
+    property bool speedValid: true
+    readonly property bool _speedKnown: speedValid && isFinite(speed)
+
     // ── Sizing ──
     // Against the 800x480 reference design; see RaceDashboard._uiScale.
     property real uiScale: 1.0
@@ -46,7 +53,8 @@ Item {
     // ── Smoothed speed for animation ──
     property real _animatedSpeed: 0.0
     Behavior on _animatedSpeed { NumberAnimation { duration: 180; easing.type: Easing.OutQuad } }
-    onSpeedChanged: _animatedSpeed = speed
+    // Never animate towards NaN: every intermediate frame would be NaN too.
+    onSpeedChanged: if (isFinite(speed)) _animatedSpeed = speed
 
     readonly property real _animatedFraction: Math.max(0, Math.min(_animatedSpeed / maxSpeed, 1.0))
 
@@ -192,7 +200,7 @@ Item {
         anchors.centerIn: undefined
         x: root._centerX - width / 2
         y: root._centerY - height / 2 - root.px(10)
-        text: Math.round(root._animatedSpeed).toString()
+        text: root._speedKnown ? Math.round(root._animatedSpeed).toString() : "--"
         // Deliberately unchanged: at 110 this already reads ~15 mm on the 5in
         // and ~20 mm on the 7in. It is the one element that was never too small.
         font.pixelSize: root.px(110)

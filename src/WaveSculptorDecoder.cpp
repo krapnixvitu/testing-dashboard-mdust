@@ -31,12 +31,12 @@ float readF32Le(const uint8_t *p)
     return value;
 }
 
-// The controller can emit NaN/Inf on a sensor fault. Let those through as 0
-// rather than poisoning every downstream average.
-float sanitise(float v)
-{
-    return std::isfinite(v) ? v : 0.0f;
-}
+// Non-finite values (NaN/Inf, which the controller can send on a sensor fault)
+// are passed through untouched. They used to be replaced by 0, which turned
+// "the controller does not know" into a reading that looks like a measurement
+// -- a 0 km/h or a 0 degC is exactly the plausible-but-wrong number this
+// project is designed against. VehicleData keeps them out of its averages, and
+// the UI renders them as "--".
 
 } // namespace
 
@@ -45,10 +45,12 @@ bool isMotorControllerFrame(uint32_t canId)
     return canId >= kMotorControllerBase && canId <= (kMotorControllerBase + 0x1F);
 }
 
-DecodedFrame decode(uint32_t canId, const uint8_t *data)
+DecodedFrame decode(uint32_t canId, const uint8_t *data, uint8_t dlc)
 {
     DecodedFrame out;
-    if (data == nullptr)
+    // Every broadcast the dashboard consumes is 8 bytes. A shorter frame is not
+    // decoded: the bytes past its end are not part of it.
+    if (data == nullptr || dlc < kFrameLength)
         return out;
 
     switch (canId) {
@@ -60,14 +62,14 @@ DecodedFrame decode(uint32_t canId, const uint8_t *data)
 
     case kIdBusMeasurement:
         out.kind = FrameKind::BusMeasurement;
-        out.busVoltage = sanitise(readF32Le(data + 0));
-        out.busCurrent = sanitise(readF32Le(data + 4));
+        out.busVoltage = readF32Le(data + 0);
+        out.busCurrent = readF32Le(data + 4);
         break;
 
     case kIdVelocity: {
         out.kind = FrameKind::Velocity;
-        out.motorRpm = sanitise(readF32Le(data + 0));
-        const float mps = sanitise(readF32Le(data + 4));
+        out.motorRpm = readF32Le(data + 0);
+        const float mps = readF32Le(data + 4);
         // Absolute value: reverse must not display as negative speed.
         out.vehicleSpeed = std::fabs(mps) * 3.6f;
         break;
@@ -75,20 +77,20 @@ DecodedFrame decode(uint32_t canId, const uint8_t *data)
 
     case kIdTemperature:
         out.kind = FrameKind::Temperature;
-        out.motorTemp = sanitise(readF32Le(data + 0));
-        out.heatsinkTemp = sanitise(readF32Le(data + 4));
+        out.motorTemp = readF32Le(data + 0);
+        out.heatsinkTemp = readF32Le(data + 4);
         break;
 
     case kIdDspTemperature:
         out.kind = FrameKind::DspTemperature;
-        out.dspBoardTemp = sanitise(readF32Le(data + 0));
+        out.dspBoardTemp = readF32Le(data + 0);
         break;
 
     case kIdOdometer:
         out.kind = FrameKind::Odometer;
         // Controller reports metres since reset; dashboard shows km.
-        out.odometerKm = sanitise(readF32Le(data + 0)) / 1000.0f;
-        out.dcBusAmpHours = sanitise(readF32Le(data + 4));
+        out.odometerKm = readF32Le(data + 0) / 1000.0f;
+        out.dcBusAmpHours = readF32Le(data + 4);
         break;
 
     default:

@@ -10,6 +10,20 @@ Item {
     property real dcBusAmpHours: 0.0  // Ah
     property real efficiency: 0.0     // Wh/km
 
+    // Every number on this card comes from the motor controller. Bind to
+    // backend.motorValid: false while it is silent, and each readout then
+    // shows "--" rather than its last value or a 0 that looks like a
+    // measurement. A non-finite value (never heard, or the controller saying
+    // it does not know) gets the same treatment whatever this is.
+    //
+    // Defaults true so a parent that does not bind it (DebugDashboard) keeps
+    // its old behaviour apart from the non-finite check.
+    property bool valid: true
+
+    readonly property bool _voltageKnown: valid && isFinite(busVoltage)
+    readonly property bool _powerKnown: valid && isFinite(netPower)
+    readonly property bool _efficiencyKnown: valid && isFinite(efficiency) && efficiency > 0
+
     // Pack current from the BMS. No longer displayed -- it duplicated POWER
     // above it, and the pack-versus-bus distinction is strategy rather than
     // something the driver acts on. Kept as a property because RaceDashboard
@@ -35,6 +49,7 @@ Item {
     property real maxVoltage: 150.0
 
     readonly property real _batteryPercent: {
+        if (!_voltageKnown) return 0;
         var pct = (busVoltage - minVoltage) / (maxVoltage - minVoltage);
         return Math.max(0, Math.min(pct, 1.0));
     }
@@ -96,8 +111,10 @@ Item {
                     border.color: "#333333"
                     border.width: 1
 
-                    // Fill, left to right
+                    // Fill, left to right. Absent, not empty, while the voltage
+                    // is unknown: a red sliver would read as a flat battery.
                     Rectangle {
+                        visible: root._voltageKnown
                         anchors.left: parent.left
                         anchors.leftMargin: root.px(2)
                         anchors.verticalCenter: parent.verticalCenter
@@ -117,7 +134,7 @@ Item {
                     Text {
                         id: chargeText
                         anchors.centerIn: parent
-                        text: Math.round(root._batteryPercent * 100)
+                        text: root._voltageKnown ? Math.round(root._batteryPercent * 100) : "--"
                         font.pixelSize: root.px(24)
                         font.weight: Font.Bold
                         font.family: "Segoe UI"
@@ -129,7 +146,7 @@ Item {
                 Text {
                     id: voltageText
                     anchors.horizontalCenter: parent.horizontalCenter
-                    text: root.busVoltage.toFixed(1) + " V"
+                    text: root._voltageKnown ? root.busVoltage.toFixed(1) + " V" : "-- V"
                     font.pixelSize: root.px(26)
                     font.weight: Font.Bold
                     font.family: "Segoe UI"
@@ -166,11 +183,12 @@ Item {
 
                 Text {
                     anchors.horizontalCenter: parent.horizontalCenter
-                    text: Math.round(root.netPower) + " W"
+                    text: root._powerKnown ? Math.round(root.netPower) + " W" : "-- W"
                     font.pixelSize: root.px(28)
                     font.weight: Font.Bold
                     font.family: "Segoe UI"
-                    color: root.netPower >= 0 ? root.textColor : "#40C4FF"  // blue for regen
+                    color: (!root._powerKnown || root.netPower >= 0) ? root.textColor
+                                                                       : "#40C4FF"  // blue for regen
                     horizontalAlignment: Text.AlignHCenter
 
                     // No Behavior on the text: this is already a 10 s mean from
@@ -206,12 +224,12 @@ Item {
 
                 Text {
                     anchors.horizontalCenter: parent.horizontalCenter
-                    text: root.efficiency > 0 ? root.efficiency.toFixed(0) : "--"
+                    text: root._efficiencyKnown ? root.efficiency.toFixed(0) : "--"
                     font.pixelSize: root.px(28)
                     font.weight: Font.Bold
                     font.family: "Segoe UI"
                     color: {
-                        if (root.efficiency <= 0) return root.textColor;
+                        if (!root._efficiencyKnown) return root.textColor;
                         if (root.efficiency < 100) return root.accentGreen;
                         if (root.efficiency < 150) return root.accentAmber;
                         return "#FF1744";

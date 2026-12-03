@@ -1,10 +1,21 @@
 #include "SocketCanReader.h"
 
 #include "BmsDecoder.h"
+#include "VcuDecoder.h"
 #include "VehicleData.h"
 #include "WaveSculptorDecoder.h"
 
 #include <QSocketNotifier>
+
+namespace {
+
+// GPS from the logger, about 1 Hz: date and time (0x708), latitude and
+// longitude (0x709), HDOP and GPS speed (0x70A). Not decoded yet; the frames
+// only drive the footer's GPS dot. Layouts in the canbus repo's messages.json.
+constexpr uint32_t kGpsIdRangeFirst = 0x708;
+constexpr uint32_t kGpsIdRangeLast  = 0x70F;
+
+} // namespace
 
 #ifdef Q_OS_LINUX
 #include <cerrno>
@@ -62,10 +73,14 @@ bool SocketCanReader::open(const QString &interfaceName)
         return false;
     }
 
-    // Kernel-level filter: only motor controller broadcasts (standard 11-bit
-    // 0x400-0x41F), driver controls frames (standard 0x500-0x51F) and the BMS
-    // (EXTENDED 29-bit 0x100-0x107) wake this process. Everything else is
-    // dropped by the kernel before it reaches us.
+    // Kernel-level filter. Only these wake this process; everything else is
+    // dropped by the kernel before it reaches us:
+    //
+    //   standard 0x400-0x41F  motor controller broadcasts
+    //   standard 0x500-0x51F  commands to the motor controller (bus liveness only)
+    //   standard 0x600-0x607  VCU block: gear, pedal, VCU health
+    //   standard 0x708-0x70F  GPS from the logger (liveness only)
+    //   EXTENDED 0x100-0x107  BMS
     //
     // When adding a new message, check its ID falls inside one of these ranges
     // AND that its frame format matches. Outside them the frame never arrives
@@ -76,15 +91,20 @@ bool SocketCanReader::open(const QString &interfaceName)
     // the frame is extended. Including that bit in the mask is what makes an
     // entry format-specific -- without it a 29-bit frame sharing the low bits
     // would match a standard entry and be handed to the wrong decoder.
-    struct can_filter filters[3];
+    struct can_filter filters[5];
     filters[0].can_id = ws22::kMotorControllerBase;
     filters[0].can_mask = CAN_EFF_FLAG | (CAN_SFF_MASK & ~0x1Fu);
     filters[1].can_id = ws22::kDriverControlsBase;
     filters[1].can_mask = CAN_EFF_FLAG | (CAN_SFF_MASK & ~0x1Fu);
+    // Eight IDs, so masking the low 3 bits is exactly the block.
+    filters[2].can_id = vcu::kIdRangeFirst;
+    filters[2].can_mask = CAN_EFF_FLAG | (CAN_SFF_MASK & ~0x7u);
+    filters[3].can_id = kGpsIdRangeFirst;
+    filters[3].can_mask = CAN_EFF_FLAG | (CAN_SFF_MASK & ~0x7u);
     // The BMS identifiers are sequential rather than a device/message split, so
     // masking the low 3 bits is the tightest window covering 0x100-0x107.
-    filters[2].can_id = bms::kIdRangeFirst | CAN_EFF_FLAG;
-    filters[2].can_mask = CAN_EFF_FLAG | (CAN_EFF_MASK & ~0x7u);
+    filters[4].can_id = bms::kIdRangeFirst | CAN_EFF_FLAG;
+    filters[4].can_mask = CAN_EFF_FLAG | (CAN_EFF_MASK & ~0x7u);
     if (::setsockopt(m_fd, SOL_CAN_RAW, CAN_RAW_FILTER, filters, sizeof(filters)) < 0) {
         m_lastError = QStringLiteral("setsockopt(CAN_RAW_FILTER) failed: %1")
                           .arg(QString::fromLocal8Bit(strerror(errno)));
@@ -130,15 +150,19 @@ void SocketCanReader::onReadyRead()
             continue;
 
         // Error frames are bus diagnostics, not data; the watchdog handles
-        // liveness so they are ignored here.
-        if (frame.can_id & CAN_ERR_FLAG)
-            continue;
-
-        if (frame.can_dlc < 8)
+        // liveness so they are ignored here. Remote frames carry no data.
+        if (frame.can_id & (CAN_ERR_FLAG | CAN_RTR_FLAG))
             continue;
 
         if (!m_data)
             continue;
+
+        // Short frames are NOT dropped here. The VCU's status frames are DLC 6
+        // and 7 by design, so a "< 8" check silently threw away gear and pedal.
+        // Each decoder knows its own messages' lengths and refuses a frame
+        // that is too short -- but even a short frame still proves its sender
+        // is alive, so it is still handed on.
+        const uint8_t dlc = frame.can_dlc > 8 ? 8 : frame.can_dlc;
 
         // Route on frame format, not just on the identifier. The BMS uses
         // extended IDs and big-endian payloads; the motor controller uses
@@ -146,11 +170,22 @@ void SocketCanReader::onReadyRead()
         // decoder produces plausible nonsense rather than an error.
         if (frame.can_id & CAN_EFF_FLAG) {
             const uint32_t id = frame.can_id & CAN_EFF_MASK;
-            m_data->applyDecodedBmsFrame(bms::decode(id, frame.data));
-        } else {
-            const uint32_t id = frame.can_id & CAN_SFF_MASK;
-            m_data->applyDecodedFrame(ws22::decode(id, frame.data));
+            m_data->applyDecodedBmsFrame(bms::decode(id, frame.data, dlc));
+            continue;
         }
+
+        // Then on sender. Only the motor controller's own range may refresh the
+        // motor controller's liveness: the VCU's drive command (0x501) arrives
+        // every 10 ms whether the motor controller is alive or not.
+        const uint32_t id = frame.can_id & CAN_SFF_MASK;
+        if (ws22::isMotorControllerFrame(id))
+            m_data->applyDecodedFrame(ws22::decode(id, frame.data, dlc));
+        else if (vcu::isVcuBlockFrame(id))
+            m_data->applyDecodedVcuFrame(vcu::decode(id, frame.data, dlc));
+        else if (id >= kGpsIdRangeFirst && id <= kGpsIdRangeLast)
+            m_data->noteGpsFrame();
+        else
+            m_data->noteBusFrame();
     }
 }
 

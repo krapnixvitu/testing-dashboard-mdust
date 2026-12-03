@@ -4,7 +4,10 @@
 #include <QString>
 #include <QTimer>
 
+#include <limits>
+
 #include "BmsDecoder.h"
+#include "VcuDecoder.h"
 #include "WaveSculptorDecoder.h"
 
 // Single backend exposed to QML as `backend`.
@@ -31,6 +34,23 @@ public:
     Q_ENUM(DeviceStatus)
 
 private:
+
+    // Every motor-controller reading below starts as NaN, meaning "never
+    // heard", and the controller itself sends NaN when it does not know. QML
+    // renders a non-finite value as "--". It used to start at 0, which put
+    // 0 km/h, 0 V and 0 degC on screen before the controller had said anything.
+    // A stale reading after the controller goes quiet is kept for debugging,
+    // but motorValid goes false and the race screen blanks it.
+
+    // ── Motor controller liveness ──
+    // True while a frame from the motor controller's own range (0x400-0x41F)
+    // has arrived within the last second. NOT canHealthy: the VCU's drive
+    // command reaches the bus every 10 ms whether the controller is alive or
+    // not, so "any frame" says nothing about the controller.
+    Q_PROPERTY(bool motorValid READ motorValid NOTIFY motorValidChanged)
+    // The footer's MOTOR dot: Unknown before the first frame, Healthy while
+    // motorValid, Fault once it has gone quiet.
+    Q_PROPERTY(DeviceStatus motorStatus READ motorStatus NOTIFY motorStatusChanged)
 
     // ── From CAN: velocity (0x403) ──
     Q_PROPERTY(qreal vehicleSpeed READ vehicleSpeed NOTIFY vehicleSpeedChanged)
@@ -92,10 +112,26 @@ private:
     // voltage. When the BMS is fixed, rebind InfoBar to this.
     Q_PROPERTY(qreal stateOfCharge READ stateOfCharge NOTIFY stateOfChargeChanged)
 
-    // ── Other devices on the bus: no source for any of these yet ──
+    // ── Other devices on the bus ──
+    // VCU: from its own status frames (0x600, 0x603-0x605). Unknown before the
+    // first one, Fault while it reports a latched fault or the FAULT state, or
+    // once it has been quiet for a second; Healthy otherwise. Its warnings do
+    // not turn the dot amber: several (REGEN_NOT_HEARD, WAIT_NEUTRAL) are
+    // normal on this car and would hold it amber permanently.
     Q_PROPERTY(DeviceStatus vcuStatus READ vcuStatus NOTIFY vcuStatusChanged)
+    // GPS: liveness of the logger's GPS frames (0x708-0x70A, ~1 Hz) only. Not
+    // whether it has a fix -- nothing decodes the HDOP yet.
     Q_PROPERTY(DeviceStatus gpsStatus READ gpsStatus NOTIFY gpsStatusChanged)
+    // Telemetry: no source.
     Q_PROPERTY(DeviceStatus telemetryStatus READ telemetryStatus NOTIFY telemetryStatusChanged)
+
+    // ── From the VCU (0x603, 0x604): raw, for the debug screen ──
+    // VCUState.state (0 startup, 1 running, 2 parked, 3 pit limiter, 4 fault),
+    // -1 when unknown. Error and warning codes are the last ones received; the
+    // bits are in vcu-can-spec.md.
+    Q_PROPERTY(int vcuState READ vcuState NOTIFY vcuStateChanged)
+    Q_PROPERTY(int vcuErrorCode READ vcuErrorCode NOTIFY vcuErrorCodeChanged)
+    Q_PROPERTY(int vcuWarningCode READ vcuWarningCode NOTIFY vcuWarningCodeChanged)
 
     // ── ESS warnings (BWSC Reg. 2.25.1; limits per Reg. 2.5.5-2.5.6) ──
     // Bitfield of bms::EssFlag, masked in QML the way errorFlags already is.
@@ -111,12 +147,23 @@ private:
     // screen under BWSC Reg. 2.25.1, so it is guarded like gear rather than freely
     // writable -- see setHazardActive().
     Q_PROPERTY(bool hazardActive READ hazardActive WRITE setHazardActive NOTIFY hazardActiveChanged)
+    // "D", "N", "R", or empty when unknown. On a live bus it comes from
+    // VCUState.direction (0x604) and empties again if the VCU goes quiet; the
+    // QML write is accepted only in simulator mode (see setDriveMode()).
     Q_PROPERTY(QString driveMode READ driveMode WRITE setDriveMode NOTIFY driveModeChanged)
-    // Accelerator travel, 0-100 %. Read-only by design: there is deliberately no
-    // WRITE accessor, so QML cannot fabricate a pedal position the way keyboard
-    // input fabricates gear. The only writers are the simulator and, once the
-    // driver-controls message exists, the CAN ingest path.
+    // Accelerator travel, 0-100 %, as the VCU is using it (VCUPedalState,
+    // 0x600). Read-only by design: there is deliberately no WRITE accessor, so
+    // QML cannot fabricate a pedal position the way keyboard input fabricates
+    // gear. The only writers are the simulator and the CAN ingest path.
     Q_PROPERTY(qreal pedalPercent READ pedalPercent NOTIFY pedalPercentChanged)
+    // False until the VCU reports the accelerator healthy (ACCELERATOR_OK).
+    // While the input is faulty the VCU sends 0 -- which on the pedal bar
+    // would read as "full regen" -- so the bar is hidden instead.
+    Q_PROPERTY(bool pedalValid READ pedalValid NOTIFY pedalValidChanged)
+    // The VCU is in one-pedal drive (VCUState.mode CUSTOM_CONTROL). The pedal
+    // bar's zones describe that mode only; in current, velocity or cruise
+    // control they would be drawing a scale that does not apply.
+    Q_PROPERTY(bool onePedalActive READ onePedalActive NOTIFY onePedalActiveChanged)
 
     // ── UI-only state ──
     Q_PROPERTY(bool lapModeActive READ lapModeActive WRITE setLapModeActive NOTIFY lapModeActiveChanged)
@@ -159,15 +206,22 @@ public:
     bool bmsFault() const { return m_bmsFault; }
     bool bmsValid() const { return m_bmsValid; }
     qreal stateOfCharge() const { return m_stateOfCharge; }
+    bool motorValid() const { return m_motorValid; }
+    DeviceStatus motorStatus() const { return m_motorStatus; }
     DeviceStatus vcuStatus() const { return m_vcuStatus; }
     DeviceStatus gpsStatus() const { return m_gpsStatus; }
     DeviceStatus telemetryStatus() const { return m_telemetryStatus; }
+    int vcuState() const { return m_vcuState; }
+    int vcuErrorCode() const { return m_vcuErrorCode; }
+    int vcuWarningCode() const { return m_vcuWarningCode; }
 
     bool leftBlinker() const { return m_leftBlinker; }
     bool rightBlinker() const { return m_rightBlinker; }
     bool hazardActive() const { return m_hazardActive; }
     QString driveMode() const { return m_driveMode; }
     qreal pedalPercent() const { return m_pedalPercent; }
+    bool pedalValid() const { return m_pedalValid; }
+    bool onePedalActive() const { return m_onePedalActive; }
     bool lapModeActive() const { return m_lapModeActive; }
     qreal targetDeltaTime() const { return m_targetDeltaTime; }
     bool debugWarningActive() const { return m_debugWarningActive; }
@@ -184,13 +238,29 @@ public:
     void setDebugCriticalActive(bool v);
 
     // ── Ingest ──
+    //
+    // The reader routes on sender. Every call pets the bus watchdog
+    // (canHealthy); each also refreshes its own device's liveness.
 
-    // Applies one decoded motor controller frame and pets the bus watchdog.
+    // One frame from the motor controller's range (0x400-0x41F), decoded or
+    // not -- a short or unconsumed frame still proves the controller is alive.
+    // Only call this for that range.
     void applyDecodedFrame(const ws22::DecodedFrame &frame);
 
     // Applies one decoded BMS frame, pets the bus watchdog and refreshes the
     // separate BMS staleness timer.
     void applyDecodedBmsFrame(const bms::DecodedFrame &frame);
+
+    // One frame from the VCU block (0x600-0x607). Only the VCU's own frames
+    // (frame.fromVcu) refresh the VCU's liveness.
+    void applyDecodedVcuFrame(const vcu::DecodedFrame &frame);
+
+    // A GPS frame from the logger (0x708-0x70F). Liveness only.
+    void noteGpsFrame();
+
+    // Any other frame the filter lets through: proves the bus is alive, and
+    // nothing more.
+    void noteBusFrame();
 
     // Marks this instance as simulator-fed. Enables the BMS placeholder values
     // so UI work is not blocked, and disables the CAN watchdog.
@@ -233,14 +303,21 @@ signals:
     void bmsFaultChanged();
     void bmsValidChanged();
     void stateOfChargeChanged();
+    void motorValidChanged();
+    void motorStatusChanged();
     void vcuStatusChanged();
     void gpsStatusChanged();
     void telemetryStatusChanged();
+    void vcuStateChanged();
+    void vcuErrorCodeChanged();
+    void vcuWarningCodeChanged();
     void leftBlinkerChanged();
     void rightBlinkerChanged();
     void hazardActiveChanged();
     void driveModeChanged();
     void pedalPercentChanged();
+    void pedalValidChanged();
+    void onePedalActiveChanged();
     void lapModeActiveChanged();
     void targetDeltaTimeChanged();
     void debugWarningActiveChanged();
@@ -257,21 +334,36 @@ private:
     void petWatchdog();
     void onWatchdogTimeout();
     void setCanHealthy(bool v);
+    void petMotorWatchdog();
+    void onMotorWatchdogTimeout();
+    void setMotorValid(bool v);
+    void petVcuWatchdog();
+    void onVcuWatchdogTimeout();
+    void recomputeVcuStatus();
+    void onGpsWatchdogTimeout();
+    void setDeviceStatus(DeviceStatus &field, DeviceStatus v, void (VehicleData::*changed)());
+    void applyDriveMode(const QString &v);
+    void applyPedalPercent(qreal percent);
+    void setPedalValid(bool v);
+    void setOnePedalActive(bool v);
+    void setVcuState(int v);
 
-    qreal m_vehicleSpeed = 0.0;
-    qreal m_motorRpm = 0.0;
-    qreal m_busVoltage = 0.0;
-    qreal m_busCurrent = 0.0;
-    qreal m_netPower = 0.0;
-    qreal m_netPowerAveraged = 0.0;
+    static constexpr qreal kUnknown = std::numeric_limits<qreal>::quiet_NaN();
+
+    qreal m_vehicleSpeed = kUnknown;
+    qreal m_motorRpm = kUnknown;
+    qreal m_busVoltage = kUnknown;
+    qreal m_busCurrent = kUnknown;
+    qreal m_netPower = kUnknown;
+    qreal m_netPowerAveraged = kUnknown;
     qreal m_powerSum = 0.0;      // accumulator for the 10 s mean
     int   m_powerSamples = 0;
-    qreal m_efficiency = 0.0;
-    qreal m_motorTemp = 0.0;
-    qreal m_heatsinkTemp = 0.0;
-    qreal m_dspBoardTemp = 0.0;
-    qreal m_odometer = 0.0;
-    qreal m_dcBusAmpHours = 0.0;
+    qreal m_efficiency = kUnknown;
+    qreal m_motorTemp = kUnknown;
+    qreal m_heatsinkTemp = kUnknown;
+    qreal m_dspBoardTemp = kUnknown;
+    qreal m_odometer = kUnknown;
+    qreal m_dcBusAmpHours = kUnknown;
     int m_errorFlags = 0;
     int m_limitFlags = 0;
     bool m_canHealthy = false;
@@ -289,11 +381,20 @@ private:
     bool m_bmsFault = false;
     bool m_bmsValid = false;
 
-    // No source exists for any of these, so they stay Unknown and render grey --
-    // the same honest gap as gear and the blinkers.
+    bool m_motorValid = false;
+    bool m_motorEverHeard = false;
+    DeviceStatus m_motorStatus = DeviceStatus::Unknown;
+
+    // Unknown until their first frame. Telemetry has no source and stays grey.
     DeviceStatus m_vcuStatus = DeviceStatus::Unknown;
     DeviceStatus m_gpsStatus = DeviceStatus::Unknown;
     DeviceStatus m_telemetryStatus = DeviceStatus::Unknown;
+    bool m_vcuAlive = false;
+    bool m_vcuEverHeard = false;
+    bool m_gpsEverHeard = false;
+    int m_vcuState = -1;
+    int m_vcuErrorCode = 0;
+    int m_vcuWarningCode = 0;
 
     bool m_leftBlinker = false;
     bool m_rightBlinker = false;
@@ -302,6 +403,8 @@ private:
     // fails, so no letter is highlighted.
     QString m_driveMode;
     qreal m_pedalPercent = 0.0;
+    bool m_pedalValid = false;
+    bool m_onePedalActive = false;
     bool m_lapModeActive = false;
     qreal m_targetDeltaTime = 0.0;
     bool m_debugWarningActive = false;
@@ -309,6 +412,11 @@ private:
     bool m_simulated = false;
 
     QTimer m_watchdog;
+    // One per device, because "the bus is alive" says nothing about any one
+    // device on it, and each broadcasts at its own rate.
+    QTimer m_motorWatchdog;
+    QTimer m_vcuWatchdog;
+    QTimer m_gpsWatchdog;
     // Separate from m_watchdog: BMS frames are an order of magnitude slower
     // than the motor controller's, so they need their own staleness window.
     QTimer m_bmsWatchdog;

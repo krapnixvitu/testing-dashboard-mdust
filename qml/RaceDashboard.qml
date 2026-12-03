@@ -19,10 +19,9 @@ Item {
     readonly property color _footerTextColor: "#FFFFFF"  // Always white for contrast on dark footer
 
     // VehicleData::DeviceStatus -> footer dot colour. Grey is the honest state
-    // for a device with no source: VCU, GPS and telemetry have none yet, so all
-    // three sit grey, the same as the BMS dot before its decoder existed.
-    // Warning/Fault are wired now because the per-device colour rules are still
-    // being decided and this is where they will land.
+    // for a device never heard from (telemetry has no source at all); red is a
+    // device that was heard and then went quiet, or reports a fault. Warning
+    // is wired but nothing sets it yet.
     function _deviceColor(status) {
         switch (status) {
         case 1:  return root._accentGreen;   // Healthy
@@ -366,9 +365,13 @@ Item {
                 anchors.margins: root.px(8)
                 uiScale: root._uiScale
 
+                valid: backend.motorValid
                 busVoltage: backend.busVoltage
                 busCurrent: backend.busCurrent
-                netPower: backend.netPower
+                // The 10 s mean, which is what ui-layout.md and InfoBar have
+                // always described. This used to pass the instantaneous value,
+                // so the readout twitched with every 200 ms frame.
+                netPower: backend.netPowerAveraged
                 dcBusAmpHours: backend.dcBusAmpHours
                 efficiency: backend.efficiency
                 netCurrent: backend.netCurrent
@@ -400,6 +403,7 @@ Item {
                 uiScale: root._uiScale
 
                 speed: backend.vehicleSpeed
+                speedValid: backend.motorValid
                 maxSpeed: 120.0
                 rpm: backend.motorRpm
                 odometer: backend.odometer.toFixed(1)
@@ -465,9 +469,10 @@ Item {
             // longer line up, because the bar reads better balanced in its own
             // space than aligned with something 60 px above it.
             //
-            // Drive only, and doubly blocked on a real bus: it needs gear (no
-            // source yet) and pedal position (no source at all), so on the car
-            // it stays hidden until the driver-controls messages land.
+            // Shown only when every input it depends on is live: Drive (from
+            // VCUState), the VCU in one-pedal mode (the zones mean nothing in
+            // the others), and an accelerator the VCU reports healthy -- while
+            // it is not, the VCU sends 0, which would read as full regen.
             PedalBar {
                 id: pedalBar
                 anchors.right: parent.right
@@ -476,7 +481,8 @@ Item {
                 uiScale: root._uiScale
 
                 pedalPercent: backend.pedalPercent
-                active: backend.driveMode === "D"
+                active: backend.driveMode === "D" && backend.onePedalActive
+                        && backend.pedalValid
 
                 textColor: root._textColor
                 z: 50
@@ -499,6 +505,7 @@ Item {
                 anchors.margins: root.px(8)
                 uiScale: root._uiScale
 
+                motorValid: backend.motorValid
                 motorTemp: backend.motorTemp
                 heatsinkTemp: backend.heatsinkTemp
                 dspBoardTemp: backend.dspBoardTemp
@@ -599,7 +606,11 @@ Item {
                     // Liveness, not limiting. Every dot in this row answers the
                     // same question -- is this device alive and healthy -- so any
                     // non-green means one thing to the driver: tell the pits.
-                    color: backend.canHealthy ? root._accentGreen : "#FF1744"
+                    //
+                    // The controller's OWN frames, not canHealthy: this used to
+                    // share the CAN dot's "any frame" rule, so the VCU's 10 ms
+                    // drive command held it green with the controller dead.
+                    color: root._deviceColor(backend.motorStatus)
                     Behavior on color { ColorAnimation { duration: 300 } }
                 }
                 Text {
@@ -682,7 +693,8 @@ Item {
             anchors.right: parent.right
             anchors.rightMargin: root.px(20)
             anchors.verticalCenter: parent.verticalCenter
-            text: "ODO  " + backend.odometer.toFixed(1) + " km"
+            text: "ODO  " + ((backend.motorValid && isFinite(backend.odometer))
+                             ? backend.odometer.toFixed(1) : "--") + " km"
             font.pixelSize: root.px(19)
             font.family: "Segoe UI"
             color: root._footerTextColor

@@ -148,6 +148,12 @@ Top to bottom:
   below 100, amber below 150, red above. Shows `--` before the car has moved
   far enough for the figure to mean anything.
 
+Every number on this card comes from the **motor controller**. While it is silent —
+never heard since start-up, or nothing from its own range for 1 s (`backend.motorValid`)
+— each one reads `--` and the battery bar has no fill at all (an empty red sliver would
+read as a flat battery). So does a value the controller itself sends as NaN. In practice:
+**HV off means a left card of dashes**, which is correct, not a fault.
+
 Purpose: energy management and race strategy.
 
 > Bus current, amp-hours and pack current are passed into this card by the backend but
@@ -160,7 +166,8 @@ Location: middle of the screen, largest element.
 Elements:
 
 - **Speed** — a very large numeric value (110 px), animated so it eases toward
-  new readings rather than jumping.
+  new readings rather than jumping. `--` while the motor controller is silent, never a
+  `0` that would claim the car is stopped.
 - **"km/h"** caption directly beneath it.
 - **Team logo** — replaces the speed number while in **Neutral and nearly stopped**.
   Never in Drive or Reverse, at any speed. It appears below 5 km/h and disappears above
@@ -172,11 +179,14 @@ Elements:
   speed number fades out while the logo fades in. It used to be sequential at 150 ms
   each; at 560 ms that would have made a 1.12 s exchange.
 
-  > Gear has no live source yet, so **on a real bus the logo will not appear at all**
-  > until the ECU gear protocol lands. That is intended, not a fault.
+  > `vehicleStopped` starts true and only changes on a speed reading, so with the VCU
+  > reporting Neutral and the motor controller silent (HV off) the logo shows. That is
+  > the car parked, which is right.
 - **Gear indicator** — `D  N  R` in a row. The active letter is larger and fully
   opaque; the other two are dimmed to 20 %. **When no gear is reported at all,
   all three are dimmed**, which is how "unknown" is shown rather than guessing.
+  Gear comes from the VCU's `VCUState` (`0x604`, direction byte) every 100 ms, and goes
+  back to unknown if the VCU is silent for 1 s.
 - **Lap delta** — appears above the speed in lap mode only, as a signed value to
   three decimals. Red when behind the target, green when ahead.
 - **"LAP MODE"** caption at the bottom of the card while lap mode is active.
@@ -196,8 +206,10 @@ Elements:
   is deliberate -- it reads better balanced in its own space than aligned with
   something 60 px above it.
 
-  The bands are fixed: **regen** 0-20 % (blue `#40C4FF`), **coast** 20-50 %
-  (grey `#454545`), **drive** 50-100 % (teal `#007766`). Drive was amber until it was
+  The bands are fixed: **regen** 0-25 % (blue `#40C4FF`), **coast** 25-35 %
+  (grey `#454545`), **drive** 35-100 % (teal `#007766`). These are the VCU's one-pedal
+  curve at full speed (`vehicle_config.hpp` in the VCU repo, checked 3 Dec 2026; they were
+  20 / 50 here before, which put the drive boundary 15 points too high). Drive was amber until it was
   changed on 2026-09-07: amber means "warning" everywhere else on this dashboard, and
   the pedal being in its normal powered zone is not a warning. The trade is that coast
   and drive are now both dark, so that boundary is separated by hue rather than
@@ -210,18 +222,24 @@ Elements:
   panel. There are no labels on the bar
   itself -- at speed a colour boundary is faster to read than a word.
 
-  Shown **in Drive only**, revealed with a 560 ms wipe from the bottom edge upward,
-  the readout fading in over the tail of it.
-  In Neutral and Reverse the zones do not apply, so showing the scale would be
-  misleading rather than merely useless.
+  Shown **in Drive only, with the VCU in one-pedal mode and reporting the accelerator
+  healthy**, revealed with a 560 ms wipe from the bottom edge upward, the readout fading
+  in over the tail of it. In Neutral and Reverse (where the VCU uses plain current
+  control) and in the other drive modes the zones do not apply, so showing the scale
+  would be misleading rather than merely useless. While the accelerator is faulty the VCU
+  sends 0 %, which would read as full regen, so the bar hides then too.
+
+  The position is `VCUPedalState.accelerator` (`0x600`): what the VCU is **using**, after
+  its filtering and fault handling, not the raw sensor.
 
   > The zone percentages have twins in the VCU, which implements the actual
   > behaviour. If the two drift apart the bar lies to the driver about where lifting
-  > off starts to brake. Confirm them with the VCU owner.
-
-  > **Doubly blocked on a real bus.** The bar needs gear *and* pedal position, and
-  > neither has a CAN source, so on the car it stays hidden until the driver-controls
-  > messages land. The same honest gap as the blinkers and the logo.
+  > off starts to brake. Change them only together with `vehicle_config.hpp`.
+  >
+  > The VCU also **shrinks** both bands at low speed: regen fades out below 10 km/h and
+  > the coast band below 5 km/h, so the car can pull away without a pedal offset. The bar
+  > keeps the full-speed bands, because boundaries that move under the driver's foot
+  > would read as the zones changing. Below 10 km/h the bar is therefore approximate.
 
 Purpose: primary driving focus.
 
@@ -269,7 +287,8 @@ is moving, or in any gear other than Neutral.
 
 Rows with no live source show `--` with a grey dot instead of a colour, so a missing
 sensor can never be mistaken for a healthy reading. The PACK rows enter that state
-whenever the BMS goes quiet for 3 s.
+whenever the BMS goes quiet for 3 s, the MOTOR row whenever the motor controller is
+silent for 1 s.
 
 PACK temperature is the **hottest** cell (`CELL_T_MAX_VAL`), the safety-relevant one. The
 coldest cell is also decoded as `packTempMin` and feeds the ESS under-temperature warning,
@@ -290,24 +309,29 @@ it stays legible against the dark footer in both themes.
 and healthy?** So any non-green dot means one thing to the driver — tell the pits. No
 interpretation is asked for at speed.
 
-| Dot | Device | Source today |
-| :--- | :--- | :--- |
-| **CAN** | The bus itself | Frame watchdog, 500 ms |
-| **BMS** | Lithium Balance pack | BMS frames, 3 s staleness window |
-| **MOTOR** | WaveSculptor controller | Bus liveness |
-| **VCU** | Vehicle control unit | **none yet — grey** |
-| **GPS** | Position | **none yet — grey** |
-| **TELEM** | Telemetry link to the pits | **none yet — grey** |
+| Dot | Device | Green when | Red when |
+| :--- | :--- | :--- | :--- |
+| **CAN** | The bus itself | Any frame in the last 500 ms | Nothing for 500 ms, or never |
+| **BMS** | Lithium Balance pack | BMS frames within 3 s | `bmsFault` (no source yet) |
+| **MOTOR** | WaveSculptor controller | A frame from its **own** range (`0x400`–`0x41F`) in the last 1 s | Heard, then silent for 1 s |
+| **VCU** | Vehicle control unit | Its own status frames (`0x600`, `0x603`–`0x605`) in the last 1 s, no fault | A latched fault (`VCUError.error_code`), the FAULT state, or heard then silent for 1 s |
+| **GPS** | Logger's GPS (`0x708`–`0x70A`) | A frame within 3 s — liveness only, **not** whether it has a fix | Heard, then silent for 3 s |
+| **TELEM** | Telemetry link to the pits | — | **no source — always grey** |
 
-Grey means *no source, or nothing heard*. It is the honest state, and it is why the BMS
-dot is not green when nothing is being measured. VCU, GPS and telemetry sit grey until
-those devices report — the same gap as gear and the blinkers.
+Grey means *never heard*. It is the honest state, and it is why the BMS dot is not green
+when nothing is being measured. Red means *was heard and stopped, or reports a fault*.
 
-Colour rules beyond green and grey are **still being decided**; the backend models status
-as a four-state enum (`Unknown / Healthy / Warning / Fault`) so a per-device amber can be
-added without reshaping anything.
+The MOTOR dot used to share the CAN dot's "any frame" rule. The VCU's drive command
+(`0x501`) reaches the bus every 10 ms whether the controller is alive or not, so it held
+MOTOR green with the controller dead.
 
-**Right — odometer**, as `ODO  12.3 km`.
+The VCU's **warnings** do not turn its dot amber: several (`REGEN_NOT_HEARD`,
+`WAIT_NEUTRAL`) are normal on this car and would hold it amber permanently. The backend
+still models status as a four-state enum (`Unknown / Healthy / Warning / Fault`), so a
+per-device amber can be added without reshaping anything.
+
+**Right — odometer**, as `ODO  12.3 km`, or `ODO  -- km` while the motor controller
+(its source) is silent.
 
 Purpose: background diagnostics that never compete with the speed for attention.
 

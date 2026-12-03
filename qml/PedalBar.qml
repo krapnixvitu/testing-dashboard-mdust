@@ -35,9 +35,20 @@ Item {
     // These have twins in the VCU, which implements the actual behaviour. This
     // bar only draws them. If the two drift apart the bar lies to the driver
     // about where lifting off starts to brake -- which is the one thing it
-    // exists to show. Confirm against the VCU before trusting these numbers.
-    readonly property real _regenTop: 20   // %
-    readonly property real _coastTop: 50   // %
+    // exists to show.
+    //
+    // Checked against the VCU repo on 3 Dec 2026 (lib/controller/
+    // vehicle_config.hpp): regen ends at kOnePedalRegenEndPedal = 0.25 and the
+    // coast band is kOnePedalCoastBandWidth = 0.10 wide. They used to be 20 and
+    // 50 here, which put the drive boundary 15 points too high.
+    //
+    // These are the VCU's FULL-SPEED values. Below 10 km/h it shrinks the regen
+    // band, and below 5 km/h the coast band, to nothing (so the car can pull
+    // away without a pedal offset). The bar does not follow that: moving zone
+    // boundaries would read as the zones changing under the driver's foot.
+    // Change these only together with vehicle_config.hpp.
+    readonly property real _regenTop: 25   // %
+    readonly property real _coastTop: 35   // %
 
     // Regen borrows the blue that POWER already uses for regeneration, so the
     // two agree about what colour recovering energy is.
