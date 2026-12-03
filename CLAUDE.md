@@ -124,7 +124,10 @@ they are written down.
   same low bits.
 - **The VCU's spec-of-record is the team's canbus repo** (`json/messages.json`, layouts)
   **plus `docs/vcu-can-spec.md` in the vehicle-control-unit repo** (meaning, timing). The
-  pedal bar's zone boundaries mirror the VCU's `vehicle_config.hpp`; change them together.
+  pedal bar's zones are the VCU's one-pedal curve, copied into `src/VcuOnePedal.h` from
+  its `vehicle_config.hpp` and `one_pedal.hpp`; change them together. So are the
+  temperature thresholds (`_driveCutoutC` in `RaceDashboard.qml`, the VCU's
+  `kMaxTemperatureC`).
 - **The protocol spec-of-record is `docs/reference/WaveSculptor22_CAN_Protocol_Reference.md`,
   never the ESP32 simulator project's `protocol.hpp`.** That file declares struct fields
   in the opposite order to the wire, systematically, so a whole-struct `memcpy` silently

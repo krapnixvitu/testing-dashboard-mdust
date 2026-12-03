@@ -495,9 +495,57 @@ void testWatchdogsExpire()
           "VCU codes cleared once it is lost: no stale fault alert");
     check(data.vcuRefusedRequest() == 0, "refusal cleared once the VCU is lost");
     check(!data.canHealthy(), "bus unhealthy with nothing arriving");
+    check(std::isnan(data.pedalRegenEnd()) && std::isnan(data.pedalCoastEnd()),
+          "pedal zones unknown once the motor controller is lost");
 
     waitMs(2000);
     check(data.gpsStatus() == VehicleData::DeviceStatus::Fault, "GPS lost after 3 s");
+}
+
+// The pedal bar's zones are the VCU's, at the motor's speed. Expected values
+// are worked by hand from vehicle_config.hpp (wheel radius 0.274 m, so
+// 9.681 rpm per km/h) rather than through the header's own rpmToKmh, so a
+// wrong conversion in the copy fails here.
+void testPedalZonesFollowVcuCurve()
+{
+    std::printf("Pedal zones follow the VCU's one-pedal curve\n");
+
+    VehicleData data;
+    check(std::isnan(data.pedalRegenEnd()) && std::isnan(data.pedalCoastEnd()),
+          "zones unknown before the motor controller is heard");
+
+    auto atRpm = [&data](float rpm) {
+        uint8_t bytes[8];
+        putFloatLe(bytes + 0, rpm);
+        // Vehicle velocity deliberately 0: the VCU works from rpm, so must this.
+        putFloatLe(bytes + 4, 0.0f);
+        data.applyDecodedFrame(ws22::decode(ws22::kIdVelocity, bytes, 8));
+    };
+    auto near = [](double a, double b) { return std::fabs(a - b) < 0.05; };
+
+    atRpm(0.0f);
+    check(data.pedalRegenEnd() == 0.0 && data.pedalCoastEnd() == 0.0,
+          "stopped: no regen, no coast -- any pedal drives");
+
+    atRpm(19.36f); // 2 km/h
+    check(data.pedalRegenEnd() == 0.0 && data.pedalCoastEnd() == 0.0,
+          "below 3 km/h: still all drive");
+
+    atRpm(38.72f); // 4 km/h
+    check(data.pedalRegenEnd() == 0.0 && near(data.pedalCoastEnd(), 5.0),
+          "4 km/h: coast band half open (0-5 %), no regen yet");
+
+    atRpm(72.61f); // 7.5 km/h
+    check(near(data.pedalRegenEnd(), 12.5) && near(data.pedalCoastEnd(), 22.5),
+          "7.5 km/h: regen half grown (0-12.5 %), coast full width above it");
+
+    atRpm(200.0f); // 20.7 km/h
+    check(near(data.pedalRegenEnd(), 25.0) && near(data.pedalCoastEnd(), 35.0),
+          "above 10 km/h: the full-speed zones, regen 25 % and coast to 35 %");
+
+    atRpm(-72.61f);
+    check(near(data.pedalRegenEnd(), 12.5) && near(data.pedalCoastEnd(), 22.5),
+          "sign of rpm ignored, as the VCU takes |rpm|");
 }
 
 void testSimulatorStandsInForMotorAndVcu()
@@ -540,6 +588,7 @@ int main(int argc, char *argv[])
     testPedalFromVcu();
     testVcuStatusFromFrames();
     testVcuRefusalHeld();
+    testPedalZonesFollowVcuCurve();
     testSimulatorStandsInForMotorAndVcu();
     testWatchdogsExpire();
 

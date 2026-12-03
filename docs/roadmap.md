@@ -153,8 +153,8 @@ Status per item is in `docs/regulatory-compliance.md`; the rules are in
 - ✅ **Gear and pedal position — unblocked 3 Dec 2026.** The VCU's interface v2 carries
   both: gear from `VCUState` (`0x604`), accelerator travel from `VCUPedalState`
   (`0x600`). Decoded by `src/VcuDecoder.cpp` against the canbus repo's
-  `json/messages.json`. The pedal bar's zones now match the VCU's 25 / 35 % curve.
-  See `docs/decisions.md` D23–D25.
+  `json/messages.json`. The pedal bar's zones follow the VCU's one-pedal curve,
+  including its low-speed shrink. See `docs/decisions.md` D23–D25 and D29.
 - **BMS.** Decoded (extended IDs `0x100`–`0x102`). Remaining: the Operational Limits
   export (above), and **`bmsFault` has no source** — enable **Data ID 34 (`STATUS`)**
   during the pack rebuild, or confirm the `0x200` error frames are transmitting. See
@@ -189,16 +189,15 @@ Status per item is in `docs/regulatory-compliance.md`; the rules are in
   Debug does not. Disappears if Debug mode is retired or the logic moves to C++.
 - **`DebugDashboard`'s critical overlay is not speed-gated.** Race Mode only shows the
   full-screen takeover when stopped; the debug view takes over at any speed.
-- **Dead plumbing.** DSP board temperature, bus current, amp-hours and motor RPM are
-  decoded and passed into components that no longer display them.
-- **The motor-temperature warning band may never be seen.** The dashboard warns at
-  80–100 °C ("REDUCE POWER") and goes critical above 100 °C, but the VCU latches
-  `OVERHEAT` at **80 °C** (motor, heat sink or DSP) and commands zero current. On the car
-  the driver will see `DRIVE OVERHEAT · STOP SAFELY` at 80 °C instead. Agree one set of
-  thresholds with the VCU owner, then change both.
-- **The pedal bar's zones are the full-speed values.** The VCU shrinks the regen zone
-  below 10 km/h and the coast zone below 5 km/h; the bar does not, so at walking pace the
-  marker can sit in "regen" while the car is actually coasting or driving.
+- **Dead plumbing.** DSP board temperature, bus current and amp-hours are decoded and
+  passed into components that no longer display them. (Motor RPM is not displayed
+  either, but it feeds the pedal bar's zones.)
+- **80 °C is an unconfirmed limit.** The race screen now warns from 70 °C and goes
+  critical at 80 °C, following the VCU, which latches `OVERHEAT` and cuts all current
+  above 80 °C at the motor, heat sink or DSP board (D28). Whether 80 °C is right, or a
+  placeholder that would stop the car needlessly on a hot climb, is for the VCU owner;
+  if it changes, change `_driveCutoutC` in `RaceDashboard.qml` with it. The Debug
+  dashboard still uses the old 80 / 100.
 - **GPS is liveness only.** Frames in `0x708`–`0x70F` light the GPS dot; nothing is
   decoded from them.
 - **The pedal bar's coast/drive boundary is dark-on-dark.** Coast (`#454545`) and drive

@@ -24,8 +24,9 @@
   - `WarningTriangle.qml`: the warning triangle, drawn (U+26A0 is a colour emoji on Windows)
   - `ArrowIndicator.qml` / `HazardIndicator.qml`: blinker arrows and the hazard triangle
   - `PedalBar.qml`: one-pedal-drive pedal position, in the centre card. Shown in Drive,
-    with the VCU in one-pedal mode and its accelerator reported healthy. Zones 25 / 35 %
-    follow the VCU's `vehicle_config.hpp`
+    with the VCU in one-pedal mode and its accelerator reported healthy. Zones move with
+    speed, as the VCU's do (25 / 35 % from 10 km/h, none when stopped); the curve is
+    `src/VcuOnePedal.h`, a copy of the VCU's
 - Build: `cmake -B build -G "MinGW Makefiles"` then `cmake --build build`. Qt 6.10.1 is at `Z:/Qt/6.10.1/mingw_64` and already on `PATH`.
 - Tests: `cmake -B build -DBUILD_TESTING=ON` then `ctest --test-dir build`. Four suites: `decoder`, `vehicledata`, `bmsdecoder`, `vcudecoder`.
 - Flags: `--can-interface <name>` (default `can0`), `--simulate` to force the simulator, `--kiosk` for borderless fullscreen with the cursor hidden (in-car display; `Esc` quits, only wired up in this mode), `--panel 5in|7in` to lock the window to a candidate display's exact geometry.

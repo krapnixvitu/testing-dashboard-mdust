@@ -171,6 +171,15 @@ private:
     // bar's zones describe that mode only; in current, velocity or cruise
     // control they would be drawing a scale that does not apply.
     Q_PROPERTY(bool onePedalActive READ onePedalActive NOTIFY onePedalActiveChanged)
+    // Where the VCU's one-pedal zones are at the current motor speed, as
+    // percent of pedal travel: regen below pedalRegenEnd, coast up to
+    // pedalCoastEnd, drive above. They move: at 10 km/h and up they are 25 and
+    // 35, and they shrink to 0 as the car slows to a stop. A copy of the VCU's
+    // curve (src/VcuOnePedal.h), fed from the motor controller's rpm as the
+    // VCU is. NaN while the motor controller is silent -- an unknown speed is
+    // an unknown curve, so the bar draws no zones rather than the wrong ones.
+    Q_PROPERTY(qreal pedalRegenEnd READ pedalRegenEnd NOTIFY pedalZonesChanged)
+    Q_PROPERTY(qreal pedalCoastEnd READ pedalCoastEnd NOTIFY pedalZonesChanged)
 
     // ── UI-only state ──
     Q_PROPERTY(bool debugWarningActive READ debugWarningActive WRITE setDebugWarningActive NOTIFY debugWarningActiveChanged)
@@ -229,6 +238,8 @@ public:
     qreal pedalPercent() const { return m_pedalPercent; }
     bool pedalValid() const { return m_pedalValid; }
     bool onePedalActive() const { return m_onePedalActive; }
+    qreal pedalRegenEnd() const { return m_pedalRegenEnd; }
+    qreal pedalCoastEnd() const { return m_pedalCoastEnd; }
     bool debugWarningActive() const { return m_debugWarningActive; }
     bool debugCriticalActive() const { return m_debugCriticalActive; }
     bool simulated() const { return m_simulated; }
@@ -322,12 +333,14 @@ signals:
     void pedalPercentChanged();
     void pedalValidChanged();
     void onePedalActiveChanged();
+    void pedalZonesChanged();
     void debugWarningActiveChanged();
     void debugCriticalActiveChanged();
     void simulatedChanged();
 
 private:
     void recomputeDerived();
+    void recomputePedalZones();
     void recomputeEssFlags();
     void publishAveragedPower();
     void petBmsWatchdog();
@@ -411,6 +424,8 @@ private:
     qreal m_pedalPercent = 0.0;
     bool m_pedalValid = false;
     bool m_onePedalActive = false;
+    qreal m_pedalRegenEnd = kUnknown;
+    qreal m_pedalCoastEnd = kUnknown;
     bool m_debugWarningActive = false;
     bool m_debugCriticalActive = false;
     bool m_simulated = false;

@@ -475,8 +475,12 @@ A **crystal** is the small silver component that gives the chip its clock. The
 MCP2515 derives all CAN bit timing from it, so Linux must be told its exact
 frequency or every calculated bit time will be wrong.
 
-Read the marking on the metal can: `8.000` means 8 MHz, `16.000` means 16 MHz.
-This value goes into the overlay below.
+Read the marking on the metal can: `8.000` means 8 MHz, `12.000` means 12 MHz,
+`16.000` means 16 MHz. This value goes into the overlay below.
+
+**The MVP's Waveshare RS485 CAN HAT (D07) is normally 12 MHz** -- boards made before
+August 2019 have 8 MHz. The example below was written for the hand-modified module
+(8 MHz); do not copy its number for the HAT without reading the can.
 
 A wrong value does not produce an error. It produces a wrong actual bitrate,
 and the symptom is silence or corrupt frames. This is the single most common
@@ -513,7 +517,10 @@ dtoverlay=mcp2515-can0,oscillator=8000000,interrupt=25
 - **`dtoverlay=mcp2515-can0`** loads the overlay for an MCP2515, presented to
   Linux as an interface named `can0`.
 - **`oscillator=`** is the crystal frequency from the previous section. Change
-  `8000000` to `16000000` if yours is a 16 MHz crystal.
+  `8000000` to `12000000` or `16000000` to match yours. For the Waveshare HAT with a
+  12 MHz crystal the whole line is
+  `dtoverlay=mcp2515-can0,oscillator=12000000,interrupt=25,spimaxfrequency=2000000`
+  (`hardware/mvp-week48-plan.md` §4).
 - **`interrupt=`** is the GPIO number the module's `INT` pin is wired to. It must
   match your wiring — 25 matches the table above.
 

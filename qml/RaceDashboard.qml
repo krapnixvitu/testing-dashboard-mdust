@@ -65,12 +65,26 @@ Item {
     // built on them would stay up naming a cause nobody is reporting.
     readonly property bool _mcLive: backend.motorValid
 
+    // TEMPERATURE THRESHOLDS follow the VCU, which owns the decision to stop.
+    // Above 80 C at the motor, heat sink or DSP board it latches OVERHEAT and
+    // commands zero current until a reset (kMaxTemperatureC in the VCU's
+    // vehicle_config.hpp). The dashboard's critical is that same line, and it
+    // warns 10 C below it so the driver can ease off before the car stops.
+    //
+    // This used to warn at 80 and go critical at 100: the warning arrived the
+    // moment the VCU had already cut the drive, and the critical never showed.
+    // Whether 80 C is the right limit is the VCU owner's call; change these
+    // together with kMaxTemperatureC (decision D28).
+    readonly property real _driveCutoutC: 80.0
+    readonly property real _tempWarnC: _driveCutoutC - 10.0
+
     // Critical conditions (any of these triggers Layer 1 overlay)
     readonly property bool _criticalHwOverCurrent:   _mcLive && (backend.errorFlags & 0x01) !== 0
     readonly property bool _criticalSwOverCurrent:   _mcLive && (backend.errorFlags & 0x02) !== 0
     readonly property bool _criticalBusOverVoltage:  _mcLive && (backend.errorFlags & 0x04) !== 0
     readonly property bool _criticalDesatFault:      _mcLive && (backend.errorFlags & 0x80) !== 0
-    readonly property bool _criticalMotorOverheat:   _mcLive && backend.motorTemp > 100.0
+    readonly property bool _criticalMotorOverheat:   _mcLive && backend.motorTemp > _driveCutoutC
+    readonly property bool _criticalHeatsinkOverheat: _mcLive && backend.heatsinkTemp > _driveCutoutC
 
     // The VCU has latched a fault and is commanding zero current: the car has
     // no propulsion until a reset at standstill. Bits are vcu::FaultBit in
@@ -108,7 +122,8 @@ Item {
 
     readonly property bool _hasCritical: _criticalHwOverCurrent || _criticalSwOverCurrent
                                          || _criticalBusOverVoltage || _criticalDesatFault
-                                         || _criticalMotorOverheat || _criticalBmsFault
+                                         || _criticalMotorOverheat || _criticalHeatsinkOverheat
+                                         || _criticalBmsFault
                                          || _criticalCellOverVoltage || _criticalCellUnderVoltage
                                          || _criticalCellOverTemp || _criticalEssOverCurrent
                                          || _criticalVcuFault
@@ -134,6 +149,7 @@ Item {
         if (_criticalCellUnderVoltage) return { cause: "ESS CELL UNDER-VOLTAGE",    action: "STOP SAFELY" };
         if (_criticalEssOverCurrent)   return { cause: "ESS OVER-CURRENT",          action: "STOP SAFELY" };
         if (_criticalMotorOverheat)    return { cause: "MOTOR OVERHEAT",            action: "STOP SAFELY" };
+        if (_criticalHeatsinkOverheat) return { cause: "HEATSINK OVERHEAT",         action: "STOP SAFELY" };
         if (_criticalHwOverCurrent)    return { cause: "HARDWARE OVER-CURRENT",     action: "STOP SAFELY" };
         if (_criticalSwOverCurrent)    return { cause: "SOFTWARE OVER-CURRENT",     action: "STOP SAFELY" };
         if (_criticalBusOverVoltage)   return { cause: "DC BUS OVER-VOLTAGE",       action: "STOP SAFELY" };
@@ -146,8 +162,10 @@ Item {
     }
 
     // Warning conditions (Layer 2 banner)
-    readonly property bool _warnMotorTemp:    _mcLive && backend.motorTemp > 80.0 && backend.motorTemp <= 100.0
-    readonly property bool _warnHeatsinkTemp: _mcLive && backend.heatsinkTemp > 80.0
+    readonly property bool _warnMotorTemp:    _mcLive && backend.motorTemp > _tempWarnC
+                                              && backend.motorTemp <= _driveCutoutC
+    readonly property bool _warnHeatsinkTemp: _mcLive && backend.heatsinkTemp > _tempWarnC
+                                              && backend.heatsinkTemp <= _driveCutoutC
     readonly property bool _warnMotorOverSpeed: _mcLive && (backend.errorFlags & 0x100) !== 0
     readonly property bool _warn15vUvlo:        _mcLive && (backend.errorFlags & 0x40) !== 0
     readonly property bool _warnBadHall:        _mcLive && (backend.errorFlags & 0x08) !== 0
@@ -232,7 +250,8 @@ Item {
 
     readonly property int _criticalCount: _countTrue([
         _criticalCellOverTemp, _criticalCellOverVoltage, _criticalCellUnderVoltage,
-        _criticalEssOverCurrent, _criticalMotorOverheat, _criticalHwOverCurrent,
+        _criticalEssOverCurrent, _criticalMotorOverheat, _criticalHeatsinkOverheat,
+        _criticalHwOverCurrent,
         _criticalSwOverCurrent, _criticalBusOverVoltage, _criticalDesatFault,
         _criticalVcuFault, _criticalBmsFault])
 
@@ -551,8 +570,12 @@ Item {
                 pedalPercent: backend.pedalPercent
                 active: backend.driveMode === "D" && backend.onePedalActive
                         && backend.pedalValid
+                // The VCU's zones at the current speed, NaN while unknown.
+                regenEnd: backend.pedalRegenEnd
+                coastEnd: backend.pedalCoastEnd
 
                 textColor: root._textColor
+                backgroundColor: root._cardColor
                 z: 50
             }
         }
@@ -575,6 +598,8 @@ Item {
 
                 motorValid: backend.motorValid
                 motorTemp: backend.motorTemp
+                motorWarnAt: root._tempWarnC
+                motorCriticalAt: root._driveCutoutC
                 heatsinkTemp: backend.heatsinkTemp
                 dspBoardTemp: backend.dspBoardTemp
                 limitFlags: backend.limitFlags

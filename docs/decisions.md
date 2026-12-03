@@ -58,10 +58,12 @@ entry links to it.
 | [D21](#d21-can-wire-colours-red-can-h-green-can-l) | CAN wire colours: red CAN-H, green CAN-L | 26 Nov | MVP | Current |
 | [D22](#d22-pass-through-board-connectors-not-glued) | Pass-through board connectors not glued | 27 Nov | MVP | Current |
 | [D23](#d23-gear-pedal-and-vcu-health-come-from-the-vcus-status-frames) | Gear, pedal and VCU health come from the VCU's status frames | 3 Dec | MVP + competition | Current |
-| [D24](#d24-pedal-bar-zones-follow-the-vcus-25--35--curve) | Pedal-bar zones follow the VCU's 25 / 35 % curve | 3 Dec | MVP + competition | Current |
+| [D24](#d24-pedal-bar-zones-follow-the-vcus-25--35--curve) | Pedal-bar zones follow the VCU's 25 / 35 % curve | 3 Dec | MVP + competition | Replaced by D29 |
 | [D25](#d25-each-footer-dot-follows-its-own-device-silent-motor-controller-reads---) | Each footer dot follows its own device; silent motor controller reads `--` | 3 Dec | MVP + competition | Current |
 | [D26](#d26-vcu-faults-are-critical-alerts-refusals-are-shown-amber-vcu-dot-means-holding-the-car) | VCU faults are critical alerts, refusals are shown; amber VCU dot means "holding the car" | 3 Dec | MVP + competition | Current |
 | [D27](#d27-lap-mode-removed) | Lap mode removed | 3 Dec | MVP + competition | Current |
+| [D28](#d28-temperature-alerts-follow-the-vcus-80-c-cut-out-warn-at-70-c) | Temperature alerts follow the VCU's 80 °C cut-out; warn at 70 °C | 3 Dec | MVP + competition | Current |
+| [D29](#d29-pedal-bar-zones-move-with-speed-as-the-vcus-do) | Pedal-bar zones move with speed, as the VCU's do | 3 Dec | MVP + competition | Current |
 
 All dates are 2026.
 
@@ -366,7 +368,8 @@ detail is in `CLAUDE.md` (Invariants) and `ui-layout.md`.
 ### D24: Pedal-bar zones follow the VCU's 25 / 35 % curve
 
 - **Date:** 3 Dec · **Decided by:** Dashboard team (Juan) · **Scope:** MVP +
-  competition · **Status:** Current
+  competition · **Status:** Replaced by D29 (the zones now also follow the VCU's
+  low-speed shrink)
 - **Decision:** The bar draws regen 0–25 %, coast 25–35 %, drive 35–100 %, the VCU's
   full-speed one-pedal curve. It is shown only in Drive, with the VCU in one-pedal mode
   (`CUSTOM_CONTROL`) and its accelerator reported healthy; otherwise it is hidden rather
@@ -437,6 +440,44 @@ detail is in `CLAUDE.md` (Invariants) and `ui-layout.md`.
 - **Considered:** Nothing; it was on the roadmap since the BWSC refocus.
 - **Details:** `roadmap.md`.
 
+### D28: Temperature alerts follow the VCU's 80 °C cut-out; warn at 70 °C
+
+- **Date:** 3 Dec · **Decided by:** Juan · **Scope:** MVP + competition · **Status:**
+  Current (interim, until the VCU owner confirms the limit)
+- **Decision:** The race screen goes critical (`MOTOR OVERHEAT` / `HEATSINK OVERHEAT`,
+  `STOP SAFELY`) above 80 °C at the motor or heat sink, and warns (`REDUCE POWER`) from
+  70 °C. The motor dot turns amber at 70 °C and red at 80 °C with it.
+- **Why:** The VCU decides when the car stops: above 80 °C at the motor, heat sink or DSP
+  board it latches `OVERHEAT` and commands zero current until a reset. The dashboard
+  warned at 80 °C and went critical at 100 °C, so its warning arrived as the car lost
+  drive and its critical could never show. A warning is only worth having if it comes
+  before the stop.
+- **Considered:** Keeping 80 / 100 until the limit is agreed with the VCU owner — rejected,
+  because the warning is useless meanwhile. Whether 80 °C is the right limit (datasheet
+  figure or placeholder) stays open, for the VCU owner.
+- **Details:** `_driveCutoutC` and `_tempWarnC` in `qml/RaceDashboard.qml`, passed to
+  `TempBar`; the VCU's `kMaxTemperatureC` in `vehicle_config.hpp`. Change them together.
+  The Debug dashboard still uses 80 / 100.
+
+### D29: Pedal-bar zones move with speed, as the VCU's do
+
+- **Date:** 3 Dec · **Decided by:** Juan · **Scope:** MVP + competition · **Status:**
+  Current. Replaces D24's fixed full-speed zones
+- **Decision:** The bar draws the VCU's one-pedal zones at the current speed: regen 0–25 %
+  and coast 25–35 % from 10 km/h up; regen shrinking below 10 km/h and gone at 5 km/h;
+  coast shrinking below 5 km/h and gone at 3 km/h. While the speed is unknown (motor
+  controller silent) the track is plain grey and only the marker shows.
+- **Why:** With fixed zones the bar showed regen under the marker at walking pace while
+  the car was driving forward. The driver knows the zones shrink at low speed, so a
+  moving boundary is not confusing; a bar that disagrees with the car is.
+- **Considered:** Fixed full-speed zones (D24), so nothing moves under the driver's foot —
+  wrong below 10 km/h. Greying the zones out below 10 km/h — honest, but hides what the
+  car is doing exactly where pulling away and parking happen.
+- **Details:** `src/VcuOnePedal.h` is a copy of the VCU's `one_pedal.hpp` and
+  `vehicle_config.hpp` (commit `f9dc084`), applied to the motor controller's |rpm| with
+  the VCU's wheel radius, as the VCU does. Published as `pedalRegenEnd` /
+  `pedalCoastEnd`; drawn by `qml/PedalBar.qml`. Change it together with the VCU repo.
+
 ---
 
 ## Responsibilities
@@ -469,7 +510,7 @@ Move each one into an entry above once it is answered.
 | LV bus voltage and connection point for the competition car | Electrical team | 5 Mar 2027 |
 | Connector family for power and the shell separation point | Dashboard team, electrical | 5 Mar 2027 |
 | Mount concept: position against the vision envelope, bracket, enclosure | Dashboard team, mechanics | Before Static Scrutineering, 16 Aug 2027 |
-| One motor-temperature threshold for the VCU (latches `OVERHEAT` at 80 °C) and the dashboard (warns 80–100 °C, critical above 100 °C) | VCU owner, dashboard team | Before driving with the dashboard |
+| Whether 80 °C is the right `OVERHEAT` limit for motor, heat sink and DSP (the dashboard follows it, D28) | Ludwig (VCU owner), Juan | Before long drives in the heat |
 | Blinker and hazard message: ID and layout ("indicator requested" is enough) | Lights owner | Static Scrutineering, 16 Aug 2027 (Reg. 2.25.1) |
 
 The competition questions come from `hardware/wiring.md` §5.

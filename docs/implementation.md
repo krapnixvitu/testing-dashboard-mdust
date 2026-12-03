@@ -347,15 +347,22 @@ No blinker or hazard message is decoded yet, so on a live bus neither ever light
 
 ### `qml/PedalBar.qml`
 - Vertical one-pedal-drive pedal position bar, in the centre card right of the speed
-- Three fixed zone bands (regen 0-25 %, coast 25-35 %, drive 35-100 %, the VCU's
-  full-speed one-pedal curve) drawn as three rectangles using per-corner radius, with a
-  white marker travelling the full height
+- Three zone bands (regen, coast, drive) that **move with speed**, bound to
+  `backend.pedalRegenEnd` / `pedalCoastEnd`: 25 / 35 % from 10 km/h up, shrinking to
+  nothing at a standstill, as the VCU's one-pedal curve does (D29). The boundaries glide
+  over 200 ms, the speed frame interval. NaN boundaries (motor controller silent) draw the
+  whole track in the no-data grey, with only the marker
+- The bands are square rectangles; the track's rounded corners come from `cornerMask`, a
+  ring in the card colour (`backgroundColor`) laid over the corners and cut to the track
+  by the clipper. Any band can be the bottom one and a sliver cannot carry the radius.
+  Not `MultiEffect` / `OpacityMask`: those need modules the Pi's Qt may not have
+- A white marker travels the full height
 - `active` gates the whole component: Drive, the VCU in one-pedal mode
   (`onePedalActive`), and its accelerator reported healthy (`pedalValid`)
 - The marker centre travels `[thickness/2, height - thickness/2]` rather than the raw
   0-100 range, so it sits flush at both ends instead of hanging half outside the track
 - The reveal is a **wipe**, not a squash: a clipping `Item` grows from the bottom while
-  the bands keep their true heights, so the zone boundaries do not appear to move
+  the bands keep their true heights, so the reveal never looks like the zones changing
 - The marker is a plain white `Rectangle`, no edging. It previously carried a dark line
   top and bottom, which existed because white on the old amber drive band was the weakest
   pairing; teal made every band dark enough that white carries on its own. If it ever
@@ -371,7 +378,10 @@ No blinker or hazard message is decoded yet, so on a live bus neither ever light
   constant 2 / 5 / 2; borderless, it keeps the white run at a constant 9 device px instead
   of shimmering. Still required. Same reasoning as the SVG rasterisation
   in `HazardIndicator.qml`
-- `_regenTop` and `_coastTop` are duplicated in the VCU. See the warning in the file
+- The curve is computed in C++, not here: `src/VcuOnePedal.h` is a copy of the VCU's
+  `one_pedal.hpp` and `vehicle_config.hpp`, applied to the motor controller's |rpm| with
+  the VCU's own wheel radius (0.274 m), in `VehicleData::recomputePedalZones()`. Change it
+  only together with the VCU repo
 
 ### `qml/ArrowIndicator.qml`
 - Blinker arrow. Colour is baked into the SVG, so its `activeColor` property is
@@ -444,14 +454,19 @@ QML masks the same way. That keeps the thresholds in one place rather than
 copied into each dashboard.
 
 - **Critical overlay** — hardware/software over-current, DC bus over-voltage,
-  IGBT desaturation, motor above 100 °C, a BMS fault, or an ESS critical (cell
-  over/under voltage, cell over-temperature, over-current).
-- **Warning banner** — motor 80–100 °C, heatsink above 80 °C, bus voltage lower
+  IGBT desaturation, motor or heat sink above 80 °C, a VCU fault, a BMS fault, or an ESS
+  critical (cell over/under voltage, cell over-temperature, over-current).
+- **Warning banner** — motor or heat sink 70–80 °C, bus voltage lower
   limit, motor over-speed, 15 V rail under-voltage, bad hall sequence, or an ESS
   warning (the same four, plus cell under-temperature).
 
 ESS warnings are tested first when composing the banner message, so a pack
 problem is named ahead of a motor one.
+
+The temperature thresholds follow the VCU, which latches `OVERHEAT` and cuts all
+current above 80 °C (`kMaxTemperatureC`). `RaceDashboard.qml` holds them once, as
+`_driveCutoutC` (80) and `_tempWarnC` (70), and passes them to `TempBar` so the motor dot
+changes with the banner (D28).
 
 **Whose report an alert rests on.** A device's reports raise alerts; its silence is
 shown by its footer dot and by `--` in place of its readings. So every

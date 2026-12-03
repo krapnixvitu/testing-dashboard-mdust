@@ -19,6 +19,7 @@ qt_add_executable(SolarDashboard
     src/BmsLimits.h
     src/VcuDecoder.h
     src/VcuDecoder.cpp
+    src/VcuOnePedal.h
     src/VehicleData.h
     src/VehicleData.cpp
     src/VehicleSimulator.h

@@ -199,10 +199,35 @@ Elements:
   is deliberate -- it reads better balanced in its own space than aligned with
   something 60 px above it.
 
-  The bands are fixed: **regen** 0-25 % (blue `#40C4FF`), **coast** 25-35 %
-  (grey `#454545`), **drive** 35-100 % (teal `#007766`). These are the VCU's one-pedal
-  curve at full speed (`vehicle_config.hpp` in the VCU repo, checked 3 Dec 2026; they were
-  20 / 50 here before, which put the drive boundary 15 points too high). Drive was amber until it was
+  The bands are **regen** (blue `#40C4FF`) at the bottom, **coast** (grey `#454545`)
+  above it and **drive** (teal `#007766`) above that, and they **move with speed**, because
+  the VCU's one-pedal zones do:
+
+  | Speed | Regen | Coast | Drive |
+  | :--- | :--- | :--- | :--- |
+  | 10 km/h and up | 0–25 % | 25–35 % | 35–100 % |
+  | 7.5 km/h | 0–12.5 % (at half strength) | 12.5–22.5 % | 22.5–100 % |
+  | 5 km/h | none | 0–10 % | 10–100 % |
+  | 4 km/h | none | 0–5 % | 5–100 % |
+  | 3 km/h and below | none | none | 0–100 % |
+
+  Regen shrinks below 10 km/h and is gone at 5 km/h; the coast band shrinks below 5 km/h
+  and is gone at 3 km/h; both linearly. So a stopped car pulls away on the first millimetre
+  of pedal, and at walking pace the marker sits in whatever zone the car is actually in.
+  The boundaries glide over 200 ms, the interval at which speed arrives. The bar used to
+  draw the 10 km/h values at every speed (D24), which at walking pace showed regen under
+  the marker while the car was driving forward; it follows the VCU since D29.
+
+  The curve is the VCU's (`vehicle_config.hpp` and `one_pedal.hpp` in the VCU repo),
+  copied into `src/VcuOnePedal.h` and fed from the motor controller's rpm through the VCU's
+  own wheel radius, as the VCU does. `VehicleData` publishes the boundaries as
+  `pedalRegenEnd` / `pedalCoastEnd`. While the motor controller is silent they are unknown,
+  and the track is drawn plain grey with only the marker on it: an unknown speed is an
+  unknown curve, not the full-speed one.
+
+  The track's rounded corners come from a ring in the card colour drawn over the corners
+  (`cornerMask`), not from the bands, because any band can be the bottom one and a band a
+  few pixels tall cannot carry the radius. Drive was amber until it was
   changed on 2026-09-07: amber means "warning" everywhere else on this dashboard, and
   the pedal being in its normal powered zone is not a warning. The trade is that coast
   and drive are now both dark, so that boundary is separated by hue rather than
@@ -225,14 +250,10 @@ Elements:
   The position is `VCUPedalState.accelerator` (`0x600`): what the VCU is **using**, after
   its filtering and fault handling, not the raw sensor.
 
-  > The zone percentages have twins in the VCU, which implements the actual
+  > The curve in `src/VcuOnePedal.h` is a copy of the VCU's, which implements the actual
   > behaviour. If the two drift apart the bar lies to the driver about where lifting
-  > off starts to brake. Change them only together with `vehicle_config.hpp`.
-  >
-  > The VCU also **shrinks** both bands at low speed: regen fades out below 10 km/h and
-  > the coast band below 5 km/h, so the car can pull away without a pedal offset. The bar
-  > keeps the full-speed bands, because boundaries that move under the driver's foot
-  > would read as the zones changing. Below 10 km/h the bar is therefore approximate.
+  > off starts to brake. Change them only together with the VCU's `vehicle_config.hpp`
+  > and `one_pedal.hpp`.
 
 Purpose: primary driving focus.
 
@@ -248,8 +269,11 @@ Each temperature row is a label, a coloured status dot and a value in °C:
 
 | Row | Source | Amber above | Red above |
 | :--- | :--- | :--- | :--- |
-| **MOTOR** | Motor controller | 80 °C | 100 °C |
+| **MOTOR** | Motor controller | 70 °C | 80 °C |
 | **PACK** | BMS, hottest cell | 45 °C | 60 °C |
+
+The motor thresholds are the alert thresholds, which follow the VCU's 80 °C cut-out (see
+Alerts, and D28), so the dot and the banner change together.
 
 The two rows sit in the **top half** of the card at their original size. `TempBar.qml`
 keeps its block height at a quarter of the card rather than dividing by the row count, so
@@ -371,7 +395,7 @@ The black between the cards becomes the alert field: amber for a warning, red
 covers nothing.
 
 It **flashes for about 5 seconds, then holds steady at full colour**. A warning can
-persist for minutes -- motor temperature over 80 °C through a long climb -- and a border
+persist for minutes -- motor temperature over 70 °C through a long climb -- and a border
 strobing that whole time becomes noise the driver stops seeing. The flash re-arms when the
 alert *identity* changes (a new fault, or a warning escalating to critical), not when a
 value merely moves within one condition.
@@ -419,13 +443,25 @@ wrong and nothing more specific matched", not a headline.
 | Cell voltage above the ESS limit | `ESS CELL OVER-VOLTAGE` | `STOP SAFELY` |
 | Cell voltage below the ESS limit | `ESS CELL UNDER-VOLTAGE` | `STOP SAFELY` |
 | Pack current above the ESS limit | `ESS OVER-CURRENT` | `STOP SAFELY` |
-| Motor temperature above 100 °C | `MOTOR OVERHEAT` | `STOP SAFELY` |
+| Motor temperature above 80 °C | `MOTOR OVERHEAT` | `STOP SAFELY` |
+| Heat sink temperature above 80 °C | `HEATSINK OVERHEAT` | `STOP SAFELY` |
 | Hardware over-current | `HARDWARE OVER-CURRENT` | `STOP SAFELY` |
 | Software over-current | `SOFTWARE OVER-CURRENT` | `STOP SAFELY` |
 | DC bus over-voltage | `DC BUS OVER-VOLTAGE` | `STOP SAFELY` |
 | IGBT desaturation fault | `IGBT DESAT FAULT` | `STOP SAFELY` |
 | VCU latched fault (`VCUError.error_code`) — cause below | e.g. `PEDAL SENSOR FAULT` | `STOP SAFELY` |
 | BMS fault (fallback) | `BMS FAULT` | `STOP SAFELY` |
+
+**Temperature thresholds follow the VCU** (D28). Above 80 °C at the motor, heat sink or
+DSP board the VCU latches `OVERHEAT` and cuts all current, so 80 °C is where the dashboard
+goes critical too, and it warns from 70 °C so the driver can ease off before the car
+stops. It used to warn at 80 and go critical at 100: the warning arrived as the car was
+already losing drive, and the critical never showed. When the VCU is talking it raises
+`DRIVE OVERHEAT` at the same moment; the dashboard's own `MOTOR OVERHEAT` or
+`HEATSINK OVERHEAT` ranks above it as the more specific cause, with the other counted in
+"+1", and still fires if the VCU is silent. Both numbers live in `RaceDashboard.qml`
+(`_driveCutoutC`, `_tempWarnC`) and change together with the VCU's `kMaxTemperatureC`.
+Whether 80 °C is the right limit is an open question for the VCU owner.
 
 A VCU fault means it commands **zero current**: the car has no propulsion until a reset
 at standstill. The cause line names the most specific bit set, in this order:
@@ -465,8 +501,8 @@ per-fault so one wanting different advice does not need the structure changed.
 | Cell voltage high | `HIGH CELL VOLTAGE` | `EASE REGEN` |
 | Cell temperature high | `PACK HOT` | `REDUCE POWER` |
 | Cell temperature low | `PACK COLD` | `EXPECT LOW POWER` |
-| Motor temperature 80–100 °C | `MOTOR n°C` | `REDUCE POWER` |
-| Heatsink above 80 °C | `HEATSINK HOT` | `REDUCE POWER` |
+| Motor temperature 70–80 °C | `MOTOR n°C` | `REDUCE POWER` |
+| Heat sink temperature 70–80 °C | `HEATSINK HOT` | `REDUCE POWER` |
 | Bus voltage lower limit active | `LOW BUS VOLTAGE` | `REDUCE POWER` |
 | Motor over-speed | `MOTOR OVER SPEED` | `REDUCE SPEED` |
 | 15 V rail under-voltage | `15V RAIL UNDER-VOLTAGE` | `TELL THE PITS` |

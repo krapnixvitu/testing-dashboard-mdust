@@ -1,6 +1,7 @@
 #include "VehicleData.h"
 
 #include "BmsLimits.h"
+#include "VcuOnePedal.h"
 
 #include <cmath>
 
@@ -169,6 +170,29 @@ void VehicleData::recomputeDerived()
 
     if (m_vehicleStopped != wasStopped)
         emit vehicleStoppedChanged();
+
+    recomputePedalZones();
+}
+
+// The VCU's one-pedal zones at the current motor speed. Its own function, not
+// part of recomputeDerived's body, because motorValid changing must update it
+// too, and calling recomputeDerived from there would feed an extra sample into
+// the power average.
+void VehicleData::recomputePedalZones()
+{
+    qreal regenEnd = kUnknown;
+    qreal coastEnd = kUnknown;
+    if (m_motorValid) {
+        const vcu::onepedal::Zones zones = vcu::onepedal::zonesAtRpm(m_motorRpm);
+        regenEnd = zones.regenEnd * 100.0;
+        coastEnd = zones.coastEnd * 100.0;
+    }
+
+    if (differs(m_pedalRegenEnd, regenEnd) || differs(m_pedalCoastEnd, coastEnd)) {
+        m_pedalRegenEnd = regenEnd;
+        m_pedalCoastEnd = coastEnd;
+        emit pedalZonesChanged();
+    }
 }
 
 // ── CAN watchdog ─────────────────────────────────────────────────────────
@@ -231,6 +255,7 @@ void VehicleData::setMotorValid(bool v)
         return;
     m_motorValid = v;
     emit motorValidChanged();
+    recomputePedalZones();
 }
 
 // ── VCU liveness ─────────────────────────────────────────────────────────

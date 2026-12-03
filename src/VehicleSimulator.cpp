@@ -1,5 +1,6 @@
 #include "VehicleSimulator.h"
 
+#include "VcuOnePedal.h"
 #include "VehicleData.h"
 #include "WaveSculptorDecoder.h"
 
@@ -17,7 +18,10 @@ constexpr int kBlinkerFlashesPerMinute = 90;
 constexpr int kBlinkerIntervalMs = 60000 / (2 * kBlinkerFlashesPerMinute);
 
 constexpr qreal kDriveCycleSeconds = 60.0;
-constexpr qreal kRpmPerKmh = 17.0;
+// From the VCU's wheel radius, so simulated rpm and speed agree the way the
+// VCU sees them and the pedal bar's zones (computed from rpm) shrink at the
+// speeds on screen. It was 17, which made them shrink near 5.7 km/h, not 10.
+constexpr qreal kRpmPerKmh = 1.0 / vcu::onepedal::rpmToKmh(1.0);
 
 } // namespace
 
@@ -79,7 +83,7 @@ void VehicleSimulator::tick()
     if (m_vehicleSpeed < 0.0)
         m_vehicleSpeed = 0.0;
 
-    qreal rpm = m_vehicleSpeed * kRpmPerKmh + noise(20.0);
+    qreal rpm = m_vehicleSpeed * kRpmPerKmh + noise(10.0);
     if (rpm < 0.0)
         rpm = 0.0;
 
@@ -111,7 +115,10 @@ void VehicleSimulator::tick()
                               + noise(2.0);
     m_data->setSimulatedPedal(pedalDemand);
 
-    const qreal motorTemp = 45.0 + m_vehicleSpeed * 0.3 + 8.0 * std::sin(t * 0.05) + noise(2.0);
+    // Peaks at about 68 C at the cycle's 80 km/h: a normal simulated drive stays
+    // just under the race screen's 70 C warning (D28), so a demo on the
+    // simulator does not look like an overheating car. It used to peak near 79.
+    const qreal motorTemp = 38.0 + m_vehicleSpeed * 0.3 + 5.0 * std::sin(t * 0.05) + noise(1.5);
     const qreal heatsinkTemp = 35.0 + m_vehicleSpeed * 0.15 + 5.0 * std::sin(t * 0.04);
     const qreal dspTemp = 30.0 + 5.0 * std::sin(t * 0.03) + noise(1.0);
     // Stands in for a BMS pack temperature until one is wired up.
