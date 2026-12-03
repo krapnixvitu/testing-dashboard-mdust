@@ -207,8 +207,13 @@ than a bool so an amber state can be added without reshaping the data model.
 
 - `motorStatus` — liveness only (see Watchdogs).
 - `vcuStatus` — liveness, plus Fault on a non-zero `VCUError` error code or the VCU
-  reporting its FAULT state. Warnings and refused requests are stored
-  (`vcuWarningCode`) but do not change the dot.
+  reporting its FAULT state, and **Warning (amber) while the VCU is holding the car**:
+  any of `vcu::kWarningsForStatus` (waiting for Neutral, pedal release, standstill, the
+  motor controller, or a pedal signal). The other warnings are stored in
+  `vcuWarningCode` but do not change the dot.
+- `vcuRefusedRequest` / `vcuRefusalReason` — the latest refused driver request, held
+  `kRefusalHoldMs` (2 s) past the last frame carrying it. On VCU silence the error,
+  warning and refusal codes all clear to 0, so no alert outlives its source.
 - `gpsStatus` — liveness only; nothing is decoded from the GPS frames.
 - `telemetryStatus` — no source; always `Unknown`.
 
@@ -279,7 +284,7 @@ No blinker or hazard message is decoded yet, so on a live bus neither ever light
 - Owns `dashboardMode` ("race"/"debug")
 - Mode controller: loads `RaceDashboard.qml` or `DebugDashboard.qml` via Loader,
   injecting `backend`
-- Handles all development key input: `D`, `M`, `L`, `W`, `C`, `H`, arrow keys
+- Handles all development key input: `D`, `M`, `W`, `C`, `H`, arrow keys
 - Displays a brief mode indicator on switch
 
 ### `qml/RaceDashboard.qml`
@@ -302,8 +307,7 @@ No blinker or hazard message is decoded yet, so on a live bus neither ever light
 > default near-black text colour against a near-black background.
 
 ### `qml/SpeedGauge.qml`
-- Large animated speed number + "km/h", D/N/R gear triplet, lap delta and
-  "LAP MODE" caption (lap mode is slated for removal — no laps at BWSC)
+- Large animated speed number + "km/h" and the D/N/R gear triplet
 - Swaps the speed for the team logo via a QML state machine while in **Neutral and
   below 5 km/h**, hiding it again above 6 km/h. The 1 km/h gap is hysteresis: a single
   threshold would let a jittering speed reading flicker the logo against the speed
@@ -449,6 +453,23 @@ copied into each dashboard.
 ESS warnings are tested first when composing the banner message, so a pack
 problem is named ahead of a motor one.
 
+**Whose report an alert rests on.** A device's reports raise alerts; its silence is
+shown by its footer dot and by `--` in place of its readings. So every
+motor-controller alert is ANDed with `backend.motorValid`, and the VCU's codes are
+cleared in C++ when it goes silent. Without that, a warning raised just before a device
+dropped out would stay up, naming a cause nobody is reporting any more.
+
+**From the VCU** (`backend.vcuErrorCode`, `vcuRefusedRequest`, `vcuRefusalReason`):
+- **Critical** — any latched fault (`vcu::FaultBit`): the VCU commands zero current. The
+  cause line names the most specific bit (pedal and regen inputs first, then motor
+  controller timeout, overheat, controller error, CAN, invalid input, output guard).
+  Ranked after the motor controller's own causes, which name the real cause behind
+  `CONTROLLER_ERROR` when the controller is still talking, and before `BMS FAULT`.
+- **Warning** — a refused driver request, lowest priority: `GEAR CHANGE REFUSED` with
+  the reason as the action (`STOP FIRST`, `RELEASE THE PEDAL`, …).
+
+Full tables in `docs/ui-layout.md`.
+
 Critical suppresses the warning banner, so only one message shows at a time.
 Exact thresholds and message strings are tabulated in `docs/ui-layout.md`.
 
@@ -512,8 +533,6 @@ for testing, via `W` and `C`.
   the hazard triangle and the write-rejection rule are in place.
 - **BMS** — decoded (`0x100`–`0x102`). `bmsFault` still has no source, and the
   ESS thresholds are unset; see `docs/regulatory-compliance.md` §2.
-- **VCU warnings and refusals** — decoded and stored, not displayed. Whether they
-  deserve a driver alert is open (`docs/decisions.md`, Open).
 - **GPS** — liveness only.
 
 ### Replacing keyboard input with hardware
@@ -540,10 +559,8 @@ Either give it the same plumbing or retire it.
 
 **Alert logic is duplicated** across the two dashboards (see §6).
 
-**Motor-controller alerts are not gated on `motorValid`.** After the controller goes
-quiet, the temperature and error-flag alerts keep evaluating its last values, so a
-warning raised just before the loss stays up. Left alone because the logic is
-duplicated in Debug; fix both when the duplication goes.
+**`DebugDashboard` lags the race screen's alerts.** It has none of the VCU alerts and
+does not gate motor-controller alerts on `motorValid`. Race is the reference.
 
 ### Dead code
 Decoded and plumbed through, but not displayed anywhere:

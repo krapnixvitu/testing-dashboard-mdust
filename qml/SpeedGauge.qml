@@ -11,14 +11,12 @@ Item {
     property real rpm: 0.0           // motor RPM
     property string odometer: "0.0"  // km string
     property string driveMode: "D"   // "D", "N", "R"
-    property bool lapModeActive: false
     // Whether the team logo replaces the speed number.
     //
     // Driven by the parent rather than worked out here, because the right card
     // shows the same logo in its spare space and the two must never both be up.
     // One predicate, one owner.
     property bool logoVisible: false
-    property real targetDeltaTime: 0.0  // seconds (driver time - ghost time)
 
     // Bind to backend.motorValid. Speed is a Reg. 2.25.1 item, and with no
     // live source the honest reading is "--", never a 0 that says "stopped".
@@ -167,32 +165,6 @@ Item {
     }
 
     // ═══════════════════════════════════════════
-    // TARGET DELTA TIME (lap mode only)
-    // ═══════════════════════════════════════════
-    Text {
-        id: deltaTimeText
-        anchors.horizontalCenter: parent.horizontalCenter
-        y: speedText.y - root.px(18)
-        text: {
-            if (!root.lapModeActive) return "";
-            var sign = root.targetDeltaTime >= 0 ? "+" : "";
-            return sign + root.targetDeltaTime.toFixed(3);
-        }
-        font.pixelSize: root.px(26)
-        font.weight: Font.Bold
-        font.family: "Segoe UI"
-        color: {
-            if (Math.abs(root.targetDeltaTime) < 0.001) return root.textColor;
-            return root.targetDeltaTime > 0 ? "#FF1744" : root.accentGreen;
-        }
-        horizontalAlignment: Text.AlignHCenter
-        opacity: root.lapModeActive ? 1.0 : 0.0
-        visible: opacity > 0
-        
-        Behavior on opacity { NumberAnimation { duration: 150 } }
-    }
-
-    // ═══════════════════════════════════════════
     // SPEED TEXT (hero element)
     // ═══════════════════════════════════════════
     Text {
@@ -253,7 +225,7 @@ Item {
     }
 
     // ═══════════════════════════════════════════
-    // D/N/R GEAR INDICATORS + LAP MODE INDICATOR
+    // D/N/R GEAR INDICATORS
     // ═══════════════════════════════════════════
     //
     // Each letter lives in a FIXED box and the glyph scales inside it.
@@ -370,25 +342,6 @@ Item {
                 Behavior on font.pixelSize { NumberAnimation { duration: 150 } }
                 Behavior on opacity { NumberAnimation { duration: 150 } }
             }
-        }
-
-        // Lap mode indicator
-        Text {
-            id: lapModeIndicator
-            anchors.horizontalCenter: parent.horizontalCenter
-            anchors.bottom: parent.bottom
-            anchors.bottomMargin: root.px(8)
-            text: "LAP MODE"
-            font.pixelSize: root.px(17)
-            font.weight: Font.Medium
-            font.family: "Segoe UI"
-            font.capitalization: Font.AllUppercase
-            color: root.accentGreen
-            horizontalAlignment: Text.AlignHCenter
-            opacity: root.lapModeActive ? 1.0 : 0.0
-            visible: opacity > 0
-            
-            Behavior on opacity { NumberAnimation { duration: 150 } }
         }
     }
 

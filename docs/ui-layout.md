@@ -51,7 +51,6 @@ still has the old top bar and flat sidebars.
 | :--- | :--- |
 | `D` | Toggle Race / Debug mode |
 | `H` | Toggle hazard lights (both arrows flash together) |
-| `L` | Toggle lap mode |
 | `W` | Force a warning (action `TEST WARNING`, cause `DEBUG OVERRIDE`) |
 | `C` | Force a critical (action `STOP SAFELY`, cause `TEST CRITICAL FAULT`) |
 | `←` `→` | Cycle gear D / N / R |
@@ -187,12 +186,6 @@ Elements:
   all three are dimmed**, which is how "unknown" is shown rather than guessing.
   Gear comes from the VCU's `VCUState` (`0x604`, direction byte) every 100 ms, and goes
   back to unknown if the VCU is silent for 1 s.
-- **Lap delta** — appears above the speed in lap mode only, as a signed value to
-  three decimals. Red when behind the target, green when ahead.
-- **"LAP MODE"** caption at the bottom of the card while lap mode is active.
-
-  > Lap mode is a circuit-racing leftover — the BWSC route has no laps, and its only
-  > source is the simulator. **Slated for removal**; see `docs/roadmap.md`.
 - **Pedal bar** (`PedalBar.qml`) -- a vertical bar in the right-hand column showing
   accelerator travel against the three one-pedal-drive zones. 56 x 280 px at the
   reference size, starting 13 px below the indicator row. The bar was shortened from
@@ -306,7 +299,7 @@ Location: bottom of the screen, full width, 32 px tall. Text is always white, so
 it stays legible against the dark footer in both themes.
 
 **Left — six health dots.** Every one answers the same question: **is this device alive
-and healthy?** So any non-green dot means one thing to the driver — tell the pits. No
+and healthy?** So a red dot means one thing to the driver — tell the pits. No
 interpretation is asked for at speed.
 
 | Dot | Device | Green when | Red when |
@@ -314,7 +307,7 @@ interpretation is asked for at speed.
 | **CAN** | The bus itself | Any frame in the last 500 ms | Nothing for 500 ms, or never |
 | **BMS** | Lithium Balance pack | BMS frames within 3 s | `bmsFault` (no source yet) |
 | **MOTOR** | WaveSculptor controller | A frame from its **own** range (`0x400`–`0x41F`) in the last 1 s | Heard, then silent for 1 s |
-| **VCU** | Vehicle control unit | Its own status frames (`0x600`, `0x603`–`0x605`) in the last 1 s, no fault | A latched fault (`VCUError.error_code`), the FAULT state, or heard then silent for 1 s |
+| **VCU** | Vehicle control unit | Its own status frames (`0x600`, `0x603`–`0x605`) in the last 1 s, no fault, **ready to drive** | A latched fault (`VCUError.error_code`), the FAULT state, or heard then silent for 1 s. **Amber** while it holds the car — see below |
 | **GPS** | Logger's GPS (`0x708`–`0x70A`) | A frame within 3 s — liveness only, **not** whether it has a fix | Heard, then silent for 3 s |
 | **TELEM** | Telemetry link to the pits | — | **no source — always grey** |
 
@@ -325,10 +318,25 @@ The MOTOR dot used to share the CAN dot's "any frame" rule. The VCU's drive comm
 (`0x501`) reaches the bus every 10 ms whether the controller is alive or not, so it held
 MOTOR green with the controller dead.
 
-The VCU's **warnings** do not turn its dot amber: several (`REGEN_NOT_HEARD`,
-`WAIT_NEUTRAL`) are normal on this car and would hold it amber permanently. The backend
-still models status as a four-state enum (`Unknown / Healthy / Warning / Fault`), so a
-per-device amber can be added without reshaping anything.
+**Amber is the VCU's alone, and has one meaning: alive, but holding the car.** It will
+not drive until something happens. Set from these `VCUError.warning_code` bits
+(`vcu::kWarningsForStatus`):
+
+| Warning | What the VCU is waiting for |
+| :--- | :--- |
+| `WAIT_NEUTRAL` | Neutral to be selected (startup) |
+| `WAIT_PEDAL_RELEASE` | The gas to be released (startup, or the motor controller reconnecting) |
+| `WAIT_STANDSTILL` | The car to stop (startup, or the motor controller reconnecting) |
+| `WAIT_MOTOR_CONTROLLER` | The motor controller to be heard and accepted |
+| `PEDAL_COMMAND_NOT_HEARD` | A pedal signal over CAN (gas is held at 0 until one arrives) |
+
+So at power-on the VCU dot normally goes amber, then green once the driver selects
+Neutral with the pedal released: green means *ready to drive*. The other warnings are
+left out because the car drives normally with them set: the three motor-controller
+limit warnings (race strategy, for the pits), `REGEN_NOT_HEARD` (only "no regen limit
+applied", and permanent if the driver dashboard does not send `DashboardRegen`),
+`PEDAL_COMMAND_IGNORED`, `BOTH_PEDALS` and `CONTROL_LOOP_OVERRUN`. All of them stay
+readable in `vcuWarningCode` for the debug screen.
 
 **Right — odometer**, as `ODO  12.3 km`, or `ODO  -- km` while the motor controller
 (its source) is silent.
@@ -416,7 +424,32 @@ wrong and nothing more specific matched", not a headline.
 | Software over-current | `SOFTWARE OVER-CURRENT` | `STOP SAFELY` |
 | DC bus over-voltage | `DC BUS OVER-VOLTAGE` | `STOP SAFELY` |
 | IGBT desaturation fault | `IGBT DESAT FAULT` | `STOP SAFELY` |
+| VCU latched fault (`VCUError.error_code`) — cause below | e.g. `PEDAL SENSOR FAULT` | `STOP SAFELY` |
 | BMS fault (fallback) | `BMS FAULT` | `STOP SAFELY` |
+
+A VCU fault means it commands **zero current**: the car has no propulsion until a reset
+at standstill. The cause line names the most specific bit set, in this order:
+
+| `error_code` bit | Cause line |
+| :--- | :--- |
+| 9 `PEDAL_SENSOR` | `PEDAL SENSOR FAULT` |
+| 10 `PEDAL_DISCONNECTED` | `PEDAL DISCONNECTED` |
+| 11 `PEDAL_COMMAND_TIMEOUT` | `PEDAL SIGNAL LOST` |
+| 12 `REGEN_SENSOR` | `REGEN SENSOR FAULT` |
+| 8 `TIMEOUT` (motor controller silent 4 s) | `MOTOR CONTROLLER LOST` |
+| 6 `OVERHEAT` (motor, heat sink or DSP above 80 °C) | `DRIVE OVERHEAT` |
+| 0 `CONTROLLER_ERROR` | `MOTOR CONTROLLER FAULT` |
+| 7 `CAN` (restart only) | `VCU CAN FAILURE` |
+| 13 `INVALID_INPUT` | `VCU INVALID INPUT` |
+| 14 `OUTPUT_GUARD` | `VCU OUTPUT GUARD` |
+| anything else | `VCU FAULT` |
+
+The motor controller's own causes rank above the VCU's, because when the controller is
+still talking they name the real cause behind `CONTROLLER_ERROR`. Bits 1–5 are retired
+(interface v1) and are dropped in C++.
+
+> **Parked with a latched VCU fault, the screen is the full-screen takeover** until the
+> VCU is reset — by design, since the car cannot drive, but worth knowing before a demo.
 
 Every action is the same because BWSC Reg. 2.5.5 requires the BMS to keep the cells inside
 their limits, so it will isolate the pack: the car is losing propulsion regardless, and the
@@ -438,8 +471,19 @@ per-fault so one wanting different advice does not need the structure changed.
 | Motor over-speed | `MOTOR OVER SPEED` | `REDUCE SPEED` |
 | 15 V rail under-voltage | `15V RAIL UNDER-VOLTAGE` | `TELL THE PITS` |
 | Bad motor position hall sequence | `BAD HALL SEQUENCE` | `TELL THE PITS` |
+| The VCU refused a driver request (last, lowest priority) | `GEAR CHANGE REFUSED`, `DRIVE MODE REFUSED`, `CRUISE REFUSED`, `PARK REFUSED`, `PIT LIMITER REFUSED`, `RESET REFUSED` | By reason: `STOP FIRST`, `RELEASE THE PEDAL`, `SELECT DRIVE FIRST`, `NOT IN THIS STATE`, `FAULT STILL PRESENT`, else `TELL THE PITS` |
 
 Faults the driver cannot act on say `TELL THE PITS` rather than inventing an instruction.
+
+**A refusal is feedback, not a fault.** The driver pressed a button on the driver
+dashboard and nothing happened; the banner says why. The VCU holds a refusal in
+`VCUError` for 1 s; the dashboard keeps it about 2 s longer so it can be read at a glance.
+
+**Every motor-controller alert is gated on `motorValid`.** When the controller goes quiet
+its last temperatures and flags are history: the readings blank to `--` and the alerts
+built on them clear. Its silence is shown by the red MOTOR dot (and, after 4 s, by the
+VCU's `MOTOR CONTROLLER LOST` fault). The same rule for the VCU: its codes clear when it
+goes silent. **A device's reports raise alerts; its silence shows on its dot.**
 
 Motor and bus conditions come from the motor controller's status message — see
 `docs/reference/WaveSculptor22_CAN_Protocol_Reference.md` for the bit definitions. The ESS rows come
@@ -515,4 +559,3 @@ greys above.
 - Temperature: °C
 - Energy: Ah, Wh/km
 - Cell imbalance: V (three decimals)
-- Lap delta: s (three decimals)

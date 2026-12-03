@@ -114,10 +114,11 @@ private:
 
     // ── Other devices on the bus ──
     // VCU: from its own status frames (0x600, 0x603-0x605). Unknown before the
-    // first one, Fault while it reports a latched fault or the FAULT state, or
-    // once it has been quiet for a second; Healthy otherwise. Its warnings do
-    // not turn the dot amber: several (REGEN_NOT_HEARD, WAIT_NEUTRAL) are
-    // normal on this car and would hold it amber permanently.
+    // first one; Fault while it reports a latched fault or the FAULT state, or
+    // once it has been quiet for a second; Warning while it is holding the car
+    // (vcu::kWarningsForStatus: waiting for Neutral, pedal release, standstill,
+    // the motor controller or a pedal signal); Healthy -- ready to drive --
+    // otherwise.
     Q_PROPERTY(DeviceStatus vcuStatus READ vcuStatus NOTIFY vcuStatusChanged)
     // GPS: liveness of the logger's GPS frames (0x708-0x70A, ~1 Hz) only. Not
     // whether it has a fix -- nothing decodes the HDOP yet.
@@ -127,11 +128,17 @@ private:
 
     // ── From the VCU (0x603, 0x604): raw, for the debug screen ──
     // VCUState.state (0 startup, 1 running, 2 parked, 3 pit limiter, 4 fault),
-    // -1 when unknown. Error and warning codes are the last ones received; the
-    // bits are in vcu-can-spec.md.
+    // -1 when unknown. Error and warning codes are the last ones received, and
+    // zero while the VCU is silent; the bits are vcu::FaultBit and
+    // vcu::WarningBit. A non-zero error code is a race-screen critical alert.
     Q_PROPERTY(int vcuState READ vcuState NOTIFY vcuStateChanged)
     Q_PROPERTY(int vcuErrorCode READ vcuErrorCode NOTIFY vcuErrorCodeChanged)
     Q_PROPERTY(int vcuWarningCode READ vcuWarningCode NOTIFY vcuWarningCodeChanged)
+    // The latest driver request the VCU refused (vcu::RefusedRequest) and why
+    // (vcu::RefusalReason), 0 when none. The VCU holds a refusal for 1 s; this
+    // holds it kRefusalHoldMs longer so the driver has time to read it.
+    Q_PROPERTY(int vcuRefusedRequest READ vcuRefusedRequest NOTIFY vcuRefusalChanged)
+    Q_PROPERTY(int vcuRefusalReason READ vcuRefusalReason NOTIFY vcuRefusalChanged)
 
     // ── ESS warnings (BWSC Reg. 2.25.1; limits per Reg. 2.5.5-2.5.6) ──
     // Bitfield of bms::EssFlag, masked in QML the way errorFlags already is.
@@ -166,8 +173,6 @@ private:
     Q_PROPERTY(bool onePedalActive READ onePedalActive NOTIFY onePedalActiveChanged)
 
     // ── UI-only state ──
-    Q_PROPERTY(bool lapModeActive READ lapModeActive WRITE setLapModeActive NOTIFY lapModeActiveChanged)
-    Q_PROPERTY(qreal targetDeltaTime READ targetDeltaTime WRITE setTargetDeltaTime NOTIFY targetDeltaTimeChanged)
     Q_PROPERTY(bool debugWarningActive READ debugWarningActive WRITE setDebugWarningActive NOTIFY debugWarningActiveChanged)
     Q_PROPERTY(bool debugCriticalActive READ debugCriticalActive WRITE setDebugCriticalActive NOTIFY debugCriticalActiveChanged)
 
@@ -214,6 +219,8 @@ public:
     int vcuState() const { return m_vcuState; }
     int vcuErrorCode() const { return m_vcuErrorCode; }
     int vcuWarningCode() const { return m_vcuWarningCode; }
+    int vcuRefusedRequest() const { return m_vcuRefusedRequest; }
+    int vcuRefusalReason() const { return m_vcuRefusalReason; }
 
     bool leftBlinker() const { return m_leftBlinker; }
     bool rightBlinker() const { return m_rightBlinker; }
@@ -222,8 +229,6 @@ public:
     qreal pedalPercent() const { return m_pedalPercent; }
     bool pedalValid() const { return m_pedalValid; }
     bool onePedalActive() const { return m_onePedalActive; }
-    bool lapModeActive() const { return m_lapModeActive; }
-    qreal targetDeltaTime() const { return m_targetDeltaTime; }
     bool debugWarningActive() const { return m_debugWarningActive; }
     bool debugCriticalActive() const { return m_debugCriticalActive; }
     bool simulated() const { return m_simulated; }
@@ -232,8 +237,6 @@ public:
     void setRightBlinker(bool v);
     void setHazardActive(bool v);
     void setDriveMode(const QString &v);
-    void setLapModeActive(bool v);
-    void setTargetDeltaTime(qreal v);
     void setDebugWarningActive(bool v);
     void setDebugCriticalActive(bool v);
 
@@ -311,6 +314,7 @@ signals:
     void vcuStateChanged();
     void vcuErrorCodeChanged();
     void vcuWarningCodeChanged();
+    void vcuRefusalChanged();
     void leftBlinkerChanged();
     void rightBlinkerChanged();
     void hazardActiveChanged();
@@ -318,8 +322,6 @@ signals:
     void pedalPercentChanged();
     void pedalValidChanged();
     void onePedalActiveChanged();
-    void lapModeActiveChanged();
-    void targetDeltaTimeChanged();
     void debugWarningActiveChanged();
     void debugCriticalActiveChanged();
     void simulatedChanged();
@@ -347,6 +349,8 @@ private:
     void setPedalValid(bool v);
     void setOnePedalActive(bool v);
     void setVcuState(int v);
+    void setVcuCodes(int errorCode, int warningCode);
+    void setVcuRefusal(int request, int reason);
 
     static constexpr qreal kUnknown = std::numeric_limits<qreal>::quiet_NaN();
 
@@ -395,6 +399,8 @@ private:
     int m_vcuState = -1;
     int m_vcuErrorCode = 0;
     int m_vcuWarningCode = 0;
+    int m_vcuRefusedRequest = 0;
+    int m_vcuRefusalReason = 0;
 
     bool m_leftBlinker = false;
     bool m_rightBlinker = false;
@@ -405,8 +411,6 @@ private:
     qreal m_pedalPercent = 0.0;
     bool m_pedalValid = false;
     bool m_onePedalActive = false;
-    bool m_lapModeActive = false;
-    qreal m_targetDeltaTime = 0.0;
     bool m_debugWarningActive = false;
     bool m_debugCriticalActive = false;
     bool m_simulated = false;
@@ -416,6 +420,7 @@ private:
     // device on it, and each broadcasts at its own rate.
     QTimer m_motorWatchdog;
     QTimer m_vcuWatchdog;
+    QTimer m_vcuRefusalHold;
     QTimer m_gpsWatchdog;
     // Separate from m_watchdog: BMS frames are an order of magnitude slower
     // than the motor controller's, so they need their own staleness window.

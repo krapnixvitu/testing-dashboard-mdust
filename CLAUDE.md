@@ -143,9 +143,13 @@ they are written down.
   bus-side Wh/km — it excludes aux loads and solar input.
 - **A new QML file must be added to `QML_FILES` in `CMakeLists.txt`** or it is not
   packaged into the `qrc:/` resource and fails to resolve at runtime.
-- **Alert thresholds are currently duplicated** in `RaceDashboard.qml:35-56` and
-  `DebugDashboard.qml:25-46`. Changing one without the other makes the two modes
-  disagree. Consolidating these is on the roadmap.
+- **Alerts rest on what a device reports; its silence shows on its dot.** Every
+  motor-controller alert is gated on `motorValid`, and the VCU's codes clear when it goes
+  quiet, so no alert outlives its source.
+- **Alert logic is currently duplicated** in `RaceDashboard.qml` and
+  `DebugDashboard.qml`, and Race is the reference (Debug has no VCU alerts). Changing
+  one without the other makes the two modes disagree. Consolidating these is on the
+  roadmap.
 
 ## `docs/Notes.md` — a standing rule
 

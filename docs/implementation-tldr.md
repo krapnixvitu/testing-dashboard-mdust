@@ -6,6 +6,7 @@
 - Three decoders: `WaveSculptorDecoder` (standard 11-bit IDs, little endian), `BmsDecoder` (extended 29-bit IDs, big endian) and `VcuDecoder` (standard IDs `0x600`–`0x607`, little endian, **frames of 6 and 7 bytes**). `SocketCanReader` routes on `CAN_EFF_FLAG`, then on the sender's ID range; each decoder refuses a frame shorter than its message.
 - Liveness is per device: `canHealthy` is "any frame in 500 ms", `motorValid` is "a frame from the motor controller's own range in 1 s". Motor-controller readings start as NaN (never heard) and the race screen shows `--` for anything non-finite or from a silent controller.
 - Gear (`VCUState`, `0x604`) and pedal position (`VCUPedalState`, `0x600`) come from the VCU. Layouts: the canbus repo's `json/messages.json`; meaning: `docs/vcu-can-spec.md` in the VCU repo. The dashboard only listens.
+- Alerts rest on what a device reports; its silence shows on its footer dot. Motor-controller alerts are gated on `motorValid`. A latched VCU fault is a critical (`STOP SAFELY`, named cause), a refused driver request a ~3 s warning, and the VCU dot is amber while the VCU holds the car (waiting for Neutral, pedal release, standstill…).
 - ESS thresholds live in `src/BmsLimits.h` and are unset (NaN) until the BMS Operational Limits are exported, so no ESS alert can fire yet.
 - It is fed by `SocketCanReader` (Linux, real CAN) or `VehicleSimulator` (mock); QML cannot tell which.
 - `MockBackend.qml` was deleted in Phase 2; its drive-cycle logic moved into `VehicleSimulator`.

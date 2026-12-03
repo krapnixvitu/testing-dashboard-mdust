@@ -20,8 +20,9 @@ Item {
 
     // VehicleData::DeviceStatus -> footer dot colour. Grey is the honest state
     // for a device never heard from (telemetry has no source at all); red is a
-    // device that was heard and then went quiet, or reports a fault. Warning
-    // is wired but nothing sets it yet.
+    // device that was heard and then went quiet, or reports a fault. Amber is
+    // used by the VCU alone: alive, but holding the car (waiting for Neutral,
+    // pedal release, standstill, the motor controller or a pedal signal).
     function _deviceColor(status) {
         switch (status) {
         case 1:  return root._accentGreen;   // Healthy
@@ -55,12 +56,45 @@ Item {
     // DERIVED ALERT STATE
     // ═══════════════════════════════════════════════════════
 
+    // Whose report an alert rests on. A device's REPORTS raise alerts; its
+    // SILENCE is shown by its footer dot (and by "--" in place of its
+    // readings), not by inventing a cause.
+    //
+    // Every motor-controller alert is gated on motorValid: once the controller
+    // goes quiet its last temperatures and flags are history, and an alert
+    // built on them would stay up naming a cause nobody is reporting.
+    readonly property bool _mcLive: backend.motorValid
+
     // Critical conditions (any of these triggers Layer 1 overlay)
-    readonly property bool _criticalHwOverCurrent:   (backend.errorFlags & 0x01) !== 0
-    readonly property bool _criticalSwOverCurrent:   (backend.errorFlags & 0x02) !== 0
-    readonly property bool _criticalBusOverVoltage:  (backend.errorFlags & 0x04) !== 0
-    readonly property bool _criticalDesatFault:      (backend.errorFlags & 0x80) !== 0
-    readonly property bool _criticalMotorOverheat:   backend.motorTemp > 100.0
+    readonly property bool _criticalHwOverCurrent:   _mcLive && (backend.errorFlags & 0x01) !== 0
+    readonly property bool _criticalSwOverCurrent:   _mcLive && (backend.errorFlags & 0x02) !== 0
+    readonly property bool _criticalBusOverVoltage:  _mcLive && (backend.errorFlags & 0x04) !== 0
+    readonly property bool _criticalDesatFault:      _mcLive && (backend.errorFlags & 0x80) !== 0
+    readonly property bool _criticalMotorOverheat:   _mcLive && backend.motorTemp > 100.0
+
+    // The VCU has latched a fault and is commanding zero current: the car has
+    // no propulsion until a reset at standstill. Bits are vcu::FaultBit in
+    // src/VcuDecoder.h; retired bits are already masked out in C++, and the
+    // code reads 0 while the VCU is silent.
+    readonly property bool _criticalVcuFault:        backend.vcuErrorCode !== 0
+    // Most specific cause first. The pedal and regen inputs name something a
+    // person can go and look at; CONTROLLER_ERROR only points at the motor
+    // controller, whose own flags above already name the real cause when it is
+    // still talking.
+    readonly property string _vcuFaultCause: {
+        var e = backend.vcuErrorCode;
+        if (e & 0x0200) return "PEDAL SENSOR FAULT";        // PEDAL_SENSOR
+        if (e & 0x0400) return "PEDAL DISCONNECTED";        // PEDAL_DISCONNECTED
+        if (e & 0x0800) return "PEDAL SIGNAL LOST";         // PEDAL_COMMAND_TIMEOUT
+        if (e & 0x1000) return "REGEN SENSOR FAULT";        // REGEN_SENSOR
+        if (e & 0x0100) return "MOTOR CONTROLLER LOST";     // TIMEOUT
+        if (e & 0x0040) return "DRIVE OVERHEAT";            // OVERHEAT (motor, heat sink or DSP > 80 C)
+        if (e & 0x0001) return "MOTOR CONTROLLER FAULT";    // CONTROLLER_ERROR
+        if (e & 0x0080) return "VCU CAN FAILURE";           // CAN (restart only)
+        if (e & 0x2000) return "VCU INVALID INPUT";         // INVALID_INPUT
+        if (e & 0x4000) return "VCU OUTPUT GUARD";          // OUTPUT_GUARD
+        return "VCU FAULT";
+    }
     // Gated on bmsValid like every other BMS-derived value: a fault flag from a
     // BMS that is not reporting is not a fault, it is an absent measurement.
     readonly property bool _criticalBmsFault:        backend.bmsValid && backend.bmsFault
@@ -77,6 +111,7 @@ Item {
                                          || _criticalMotorOverheat || _criticalBmsFault
                                          || _criticalCellOverVoltage || _criticalCellUnderVoltage
                                          || _criticalCellOverTemp || _criticalEssOverCurrent
+                                         || _criticalVcuFault
 
     // Highest-priority live critical, as { cause, action }.
     //
@@ -103,17 +138,48 @@ Item {
         if (_criticalSwOverCurrent)    return { cause: "SOFTWARE OVER-CURRENT",     action: "STOP SAFELY" };
         if (_criticalBusOverVoltage)   return { cause: "DC BUS OVER-VOLTAGE",       action: "STOP SAFELY" };
         if (_criticalDesatFault)       return { cause: "IGBT DESAT FAULT",          action: "STOP SAFELY" };
+        // After the motor controller's own causes, which are more specific
+        // when it is still talking, and before the generic BMS fallback.
+        if (_criticalVcuFault)         return { cause: _vcuFaultCause,              action: "STOP SAFELY" };
         if (_criticalBmsFault)         return { cause: "BMS FAULT",                 action: "STOP SAFELY" };
         return null;
     }
 
     // Warning conditions (Layer 2 banner)
-    readonly property bool _warnMotorTemp:    backend.motorTemp > 80.0 && backend.motorTemp <= 100.0
-    readonly property bool _warnHeatsinkTemp: backend.heatsinkTemp > 80.0
-    readonly property bool _warnMotorOverSpeed: (backend.errorFlags & 0x100) !== 0
-    readonly property bool _warn15vUvlo:        (backend.errorFlags & 0x40) !== 0
-    readonly property bool _warnBadHall:        (backend.errorFlags & 0x08) !== 0
-    readonly property bool _warnLowVoltage:     (backend.limitFlags & 0x20) !== 0
+    readonly property bool _warnMotorTemp:    _mcLive && backend.motorTemp > 80.0 && backend.motorTemp <= 100.0
+    readonly property bool _warnHeatsinkTemp: _mcLive && backend.heatsinkTemp > 80.0
+    readonly property bool _warnMotorOverSpeed: _mcLive && (backend.errorFlags & 0x100) !== 0
+    readonly property bool _warn15vUvlo:        _mcLive && (backend.errorFlags & 0x40) !== 0
+    readonly property bool _warnBadHall:        _mcLive && (backend.errorFlags & 0x08) !== 0
+    readonly property bool _warnLowVoltage:     _mcLive && (backend.limitFlags & 0x20) !== 0
+
+    // The VCU refused something the driver asked for (a gear change while
+    // moving, say). Not a fault -- nothing changed -- but the driver pressed a
+    // button and nothing happened, so say why. The VCU spec asks dashboards to
+    // show this. Held ~3 s in C++. Values are vcu::RefusedRequest and
+    // vcu::RefusalReason in src/VcuDecoder.h.
+    readonly property bool _warnVcuRefusal: backend.vcuRefusedRequest !== 0
+    readonly property string _vcuRefusalCause: {
+        switch (backend.vcuRefusedRequest) {
+        case 1:  return "GEAR CHANGE REFUSED";
+        case 2:  return "DRIVE MODE REFUSED";
+        case 3:  return "CRUISE REFUSED";
+        case 4:  return "PARK REFUSED";
+        case 5:  return "PIT LIMITER REFUSED";
+        case 6:  return "RESET REFUSED";
+        default: return "REQUEST REFUSED";
+        }
+    }
+    readonly property string _vcuRefusalAction: {
+        switch (backend.vcuRefusalReason) {
+        case 1:  return "STOP FIRST";               // MOVING
+        case 2:  return "RELEASE THE PEDAL";        // PEDAL_PRESSED
+        case 3:  return "SELECT DRIVE FIRST";       // NOT_FORWARD
+        case 4:  return "NOT IN THIS STATE";        // WRONG_STATE
+        case 5:  return "FAULT STILL PRESENT";      // FAULT_ACTIVE
+        default: return "TELL THE PITS";            // CONFLICTING_REQUEST, INVALID_VALUE
+        }
+    }
 
     // ESS warnings. These are the recoverable ones: the driver can lift off or
     // ease the throttle and bring the reading back before it escalates.
@@ -127,7 +193,7 @@ Item {
                                         || _warn15vUvlo || _warnBadHall || _warnLowVoltage
                                         || _warnCellOverVoltage || _warnCellUnderVoltage
                                         || _warnCellOverTemp || _warnCellUnderTemp
-                                        || _warnEssOverCurrent
+                                        || _warnEssOverCurrent || _warnVcuRefusal
 
     // Highest-priority live warning, same shape as _critical.
     //
@@ -147,6 +213,9 @@ Item {
         if (_warnMotorOverSpeed)   return { cause: "MOTOR OVER SPEED",       action: "REDUCE SPEED" };
         if (_warn15vUvlo)          return { cause: "15V RAIL UNDER-VOLTAGE", action: "TELL THE PITS" };
         if (_warnBadHall)          return { cause: "BAD HALL SEQUENCE",      action: "TELL THE PITS" };
+        // Last: a refusal is feedback on a button press, never more urgent
+        // than a condition in the car. It still shows as "+1" behind one.
+        if (_warnVcuRefusal)       return { cause: _vcuRefusalCause,         action: _vcuRefusalAction };
         return null;
     }
 
@@ -165,12 +234,13 @@ Item {
         _criticalCellOverTemp, _criticalCellOverVoltage, _criticalCellUnderVoltage,
         _criticalEssOverCurrent, _criticalMotorOverheat, _criticalHwOverCurrent,
         _criticalSwOverCurrent, _criticalBusOverVoltage, _criticalDesatFault,
-        _criticalBmsFault])
+        _criticalVcuFault, _criticalBmsFault])
 
     readonly property int _warningCount: _countTrue([
         _warnCellUnderVoltage, _warnEssOverCurrent, _warnCellOverVoltage,
         _warnCellOverTemp, _warnCellUnderTemp, _warnMotorTemp, _warnHeatsinkTemp,
-        _warnLowVoltage, _warnMotorOverSpeed, _warn15vUvlo, _warnBadHall])
+        _warnLowVoltage, _warnMotorOverSpeed, _warn15vUvlo, _warnBadHall,
+        _warnVcuRefusal])
 
     readonly property bool _criticalActive: _hasCritical || backend.debugCriticalActive
     // A critical outranks a warning: one alert channel, highest severity wins.
@@ -409,9 +479,7 @@ Item {
                 odometer: backend.odometer.toFixed(1)
                 driveMode: backend.driveMode
                 logoVisible: root._neutralLogoVisible
-                lapModeActive: backend.lapModeActive
-                targetDeltaTime: backend.targetDeltaTime
-                
+
                 textColor: root._textColor
                 accentGreen: root._accentGreen
             }

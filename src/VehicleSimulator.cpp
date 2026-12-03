@@ -134,13 +134,6 @@ void VehicleSimulator::tick()
     m_data->setSimulatedCells(cellVoltageMin, cellVoltageMax,
                               packTemp - 4.0, packTemp);
 
-    if (m_data->lapModeActive()) {
-        const qreal speedFactor = (m_vehicleSpeed - 40.0) / 40.0;
-        m_data->setTargetDeltaTime(-speedFactor * 0.3 + std::sin(t * 0.5) * 0.2);
-    } else {
-        m_data->setTargetDeltaTime(0.0);
-    }
-
     int limitFlags = 0;
     if (m_vehicleSpeed > 70.0)
         limitFlags = static_cast<int>(ws22::LimitFlag::Velocity);

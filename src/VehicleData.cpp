@@ -20,6 +20,11 @@ constexpr int kVcuWatchdogTimeoutMs = 1000;
 // GPS frames come from the logger at about 1 Hz; tolerate two missed.
 constexpr int kGpsWatchdogTimeoutMs = 3000;
 
+// The VCU shows a refused request for 1 s (10 frames). That is too short to
+// read at a glance while driving, so the dashboard keeps it this much longer
+// after the last frame carrying it: about 3 s on screen in all.
+constexpr int kRefusalHoldMs = 2000;
+
 // The BMS broadcasts far more slowly than the motor controller -- 900 to
 // 1100 ms for the frames we decode -- so it gets its own, much longer window.
 // 3 s tolerates two consecutive missed frames before the readouts blank.
@@ -67,6 +72,10 @@ VehicleData::VehicleData(QObject *parent)
     m_vcuWatchdog.setSingleShot(true);
     m_vcuWatchdog.setInterval(kVcuWatchdogTimeoutMs);
     connect(&m_vcuWatchdog, &QTimer::timeout, this, &VehicleData::onVcuWatchdogTimeout);
+
+    m_vcuRefusalHold.setSingleShot(true);
+    m_vcuRefusalHold.setInterval(kRefusalHoldMs);
+    connect(&m_vcuRefusalHold, &QTimer::timeout, this, [this] { setVcuRefusal(0, 0); });
 
     m_gpsWatchdog.setSingleShot(true);
     m_gpsWatchdog.setInterval(kGpsWatchdogTimeoutMs);
@@ -239,13 +248,39 @@ void VehicleData::petVcuWatchdog()
 void VehicleData::onVcuWatchdogTimeout()
 {
     // Gear and pedal are the VCU's to report. With the VCU silent they are
-    // unknown, not "whatever it said last".
+    // unknown, not "whatever it said last". Its fault and warning codes too:
+    // a stale fault would keep a critical alert up naming a cause nobody is
+    // reporting any more. The red VCU dot says what is actually known.
     m_vcuAlive = false;
     applyDriveMode(QString());
     setPedalValid(false);
     setOnePedalActive(false);
     setVcuState(-1);
+    setVcuCodes(0, 0);
+    m_vcuRefusalHold.stop();
+    setVcuRefusal(0, 0);
     recomputeVcuStatus();
+}
+
+void VehicleData::setVcuCodes(int errorCode, int warningCode)
+{
+    if (m_vcuErrorCode != errorCode) {
+        m_vcuErrorCode = errorCode;
+        emit vcuErrorCodeChanged();
+    }
+    if (m_vcuWarningCode != warningCode) {
+        m_vcuWarningCode = warningCode;
+        emit vcuWarningCodeChanged();
+    }
+}
+
+void VehicleData::setVcuRefusal(int request, int reason)
+{
+    if (m_vcuRefusedRequest == request && m_vcuRefusalReason == reason)
+        return;
+    m_vcuRefusedRequest = request;
+    m_vcuRefusalReason = reason;
+    emit vcuRefusalChanged();
 }
 
 void VehicleData::recomputeVcuStatus()
@@ -259,6 +294,10 @@ void VehicleData::recomputeVcuStatus()
     else if (m_vcuErrorCode != 0 || m_vcuState == vcu::kStateFault)
         // A latched fault means the VCU is commanding zero current.
         status = DeviceStatus::Fault;
+    else if ((m_vcuWarningCode & vcu::kWarningsForStatus) != 0)
+        // Alive, but holding the car until something happens. See
+        // kWarningsForStatus for which warnings count and why.
+        status = DeviceStatus::Warning;
     else
         status = DeviceStatus::Healthy;
 
@@ -514,13 +553,15 @@ void VehicleData::applyDecodedVcuFrame(const vcu::DecodedFrame &frame)
         break;
 
     case vcu::FrameKind::Error:
-        if (m_vcuErrorCode != frame.errorCode) {
-            m_vcuErrorCode = frame.errorCode;
-            emit vcuErrorCodeChanged();
-        }
-        if (m_vcuWarningCode != frame.warningCode) {
-            m_vcuWarningCode = frame.warningCode;
-            emit vcuWarningCodeChanged();
+        // Retired v1 bits are dropped here, once: the spec says they never
+        // mean anything again, so nothing downstream should have to know.
+        setVcuCodes(frame.errorCode & ~vcu::kRetiredFaultBits, frame.warningCode);
+        // A refusal is shown from the first frame carrying it until
+        // kRefusalHoldMs after the last. NONE frames do not clear it early;
+        // the hold timer does.
+        if (frame.refusedRequest != vcu::RequestNone) {
+            setVcuRefusal(frame.refusedRequest, frame.refusalReason);
+            m_vcuRefusalHold.start();
         }
         break;
 
@@ -785,22 +826,6 @@ void VehicleData::setDriveMode(const QString &v)
         return;
     m_driveMode = v;
     emit driveModeChanged();
-}
-
-void VehicleData::setLapModeActive(bool v)
-{
-    if (m_lapModeActive == v)
-        return;
-    m_lapModeActive = v;
-    emit lapModeActiveChanged();
-}
-
-void VehicleData::setTargetDeltaTime(qreal v)
-{
-    if (!differs(m_targetDeltaTime, v))
-        return;
-    m_targetDeltaTime = v;
-    emit targetDeltaTimeChanged();
 }
 
 void VehicleData::setDebugWarningActive(bool v)

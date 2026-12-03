@@ -641,7 +641,7 @@ need no hardware and can run in parallel.
 4. **Remove leftover code that is not for BWSC.** The main candidate is **lap mode** (a
    circuit-racing feature: `L` key, lap delta, "LAP MODE" caption, `lapModeActive`,
    `targetDeltaTime`), already on the roadmap's Should list. A search finds no other
-   iESC-specific code left after the refocus commit.
+   iESC-specific code left after the refocus commit. **Done 3 Dec** (D27).
 
 ### Should, if time allows
 

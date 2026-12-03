@@ -71,6 +71,80 @@ constexpr int8_t kStateParked     = 2;
 constexpr int8_t kStatePitLimiter = 3;
 constexpr int8_t kStateFault      = 4;
 
+// VCUError.error_code and active_faults. Any bit set means the VCU is in Error
+// and commands zero current: the car has no propulsion until a reset at
+// standstill. Bits 1-5 are retired (interface v1) and must not be shown.
+enum FaultBit : uint16_t {
+    FaultControllerError     = 1u << 0,   // a motor-controller fault bit
+    FaultOverheat            = 1u << 6,   // motor, heat sink or DSP board above 80 degC
+    FaultCan                 = 1u << 7,   // the VCU's own CAN controller went bus-off; restart only
+    FaultTimeout             = 1u << 8,   // no motor-controller frame for 4 s
+    FaultPedalSensor         = 1u << 9,   // gas or brake reading out of calibration
+    FaultPedalDisconnected   = 1u << 10,  // broken pedal wire
+    FaultPedalCommandTimeout = 1u << 11,  // pedal node silent 250 ms
+    FaultRegenSensor         = 1u << 12,  // regen potentiometer faulty
+    FaultInvalidInput        = 1u << 13,  // a received value was NaN or out of range
+    FaultOutputGuard         = 1u << 14,  // the drive command was about to be invalid
+};
+constexpr uint16_t kRetiredFaultBits = 0x003E;  // bits 1-5
+
+// VCUError.warning_code. Re-evaluated every frame; none changes the drive output.
+enum WarningBit : uint16_t {
+    WarnBothPedals            = 1u << 0,
+    WarnMotorTemperatureLimit = 1u << 1,   // the WaveSculptor is limiting current
+    WarnBusVoltageLimit       = 1u << 2,
+    WarnBusCurrentLimit       = 1u << 3,
+    WarnWaitMotorController   = 1u << 4,   // motor controller not (yet, or again) accepted
+    WarnWaitNeutral           = 1u << 5,   // startup: waiting for Neutral
+    WarnWaitPedalRelease      = 1u << 6,   // startup: waiting for the gas to be released
+    WarnWaitStandstill        = 1u << 7,   // startup: waiting for standstill
+    WarnPedalCommandNotHeard  = 1u << 8,   // pedals come from CAN, none heard yet (gas is 0)
+    WarnPedalCommandIgnored   = 1u << 9,   // two pedal sources on the bus
+    WarnRegenNotHeard         = 1u << 10,  // no DashboardRegen yet, so no regen limit applies
+    WarnControlLoopOverrun    = 1u << 11,
+};
+
+// The warnings that turn the VCU dot amber. One meaning: the VCU is alive but
+// is HOLDING THE CAR -- it will not drive until something happens (Neutral
+// selected, gas released, standstill, the motor controller accepted, a pedal
+// signal heard). Green then means "ready to drive". Deliberately excluded,
+// because the car drives normally with them set:
+//   * the three LIMIT warnings: the motor controller limiting power is race
+//     strategy for the pits, not VCU health (the footer's rule);
+//   * REGEN_NOT_HEARD: only "no regen limit applied", and permanent on a car
+//     whose driver dashboard does not send DashboardRegen;
+//   * PEDAL_COMMAND_IGNORED: a wiring/configuration issue for the pits;
+//   * BOTH_PEDALS, a momentary driver action;
+//   * CONTROL_LOOP_OVERRUN, set for one 100 ms frame per overrun.
+// All of them stay readable in vcuWarningCode for the debug screen.
+constexpr uint16_t kWarningsForStatus = WarnWaitMotorController | WarnWaitNeutral
+                                        | WarnWaitPedalRelease | WarnWaitStandstill
+                                        | WarnPedalCommandNotHeard;
+
+// VCUError.refused_request: the latest driver request the VCU refused. The VCU
+// holds it for 1 s so the dashboard can show it; it is not a fault.
+enum RefusedRequest : uint8_t {
+    RequestNone       = 0,
+    RequestDirection  = 1,   // a gear change
+    RequestDriveMode  = 2,
+    RequestCruise     = 3,
+    RequestPark       = 4,
+    RequestPitLimiter = 5,
+    RequestReset      = 6,
+};
+
+// VCUError.refusal_reason
+enum RefusalReason : uint8_t {
+    ReasonNone               = 0,
+    ReasonMoving             = 1,   // not at standstill
+    ReasonPedalPressed       = 2,   // gas not released
+    ReasonNotForward         = 3,   // cruise outside Forward
+    ReasonWrongState         = 4,   // not allowed in the current state
+    ReasonFaultActive        = 5,   // reset while a fault cause is still present
+    ReasonConflictingRequest = 6,
+    ReasonInvalidValue       = 7,
+};
+
 enum class FrameKind {
     Unknown,
     PedalState,

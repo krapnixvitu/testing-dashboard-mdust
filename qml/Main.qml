@@ -87,12 +87,6 @@ Window {
                 event.accepted = true;
             }
             
-            // Lap mode toggle
-            else if (event.key === Qt.Key_L) {
-                backend.lapModeActive = !backend.lapModeActive;
-                event.accepted = true;
-            }
-            
             // Hazard lights. Development-only: the backend rejects this write
             // on a live bus, where hazard state must come from the car.
             else if (event.key === Qt.Key_H) {

@@ -60,6 +60,8 @@ entry links to it.
 | [D23](#d23-gear-pedal-and-vcu-health-come-from-the-vcus-status-frames) | Gear, pedal and VCU health come from the VCU's status frames | 3 Dec | MVP + competition | Current |
 | [D24](#d24-pedal-bar-zones-follow-the-vcus-25--35--curve) | Pedal-bar zones follow the VCU's 25 / 35 % curve | 3 Dec | MVP + competition | Current |
 | [D25](#d25-each-footer-dot-follows-its-own-device-silent-motor-controller-reads---) | Each footer dot follows its own device; silent motor controller reads `--` | 3 Dec | MVP + competition | Current |
+| [D26](#d26-vcu-faults-are-critical-alerts-refusals-are-shown-amber-vcu-dot-means-holding-the-car) | VCU faults are critical alerts, refusals are shown; amber VCU dot means "holding the car" | 3 Dec | MVP + competition | Current |
+| [D27](#d27-lap-mode-removed) | Lap mode removed | 3 Dec | MVP + competition | Current |
 
 All dates are 2026.
 
@@ -395,6 +397,46 @@ detail is in `CLAUDE.md` (Invariants) and `ui-layout.md`.
 - **Details:** `CLAUDE.md` Invariants ("Liveness is per device", "NaN means unknown");
   footer dot rules in `ui-layout.md`.
 
+### D26: VCU faults are critical alerts, refusals are shown; amber VCU dot means "holding the car"
+
+- **Date:** 3 Dec · **Decided by:** Juan (asked for the amber dot and left the alert logic
+  to the dashboard side); details to confirm with the VCU owner · **Scope:** MVP +
+  competition · **Status:** Current
+- **Decision:**
+  - A latched VCU fault (`VCUError.error_code`) is a **critical** alert, `STOP SAFELY`,
+    naming the most specific cause (`PEDAL SENSOR FAULT`, `MOTOR CONTROLLER LOST`, …).
+  - A refused driver request is a **warning**, lowest priority, held about 3 s:
+    `GEAR CHANGE REFUSED · STOP FIRST` and similar.
+  - The VCU dot goes **amber** while the VCU is alive but holding the car: waiting for
+    Neutral, pedal release, standstill, the motor controller, or a pedal signal. Green
+    therefore means "ready to drive". Amber is used by no other dot.
+  - Alerts rest on what a device **reports**; a device's **silence** shows on its dot.
+    Motor-controller alerts are gated on `motorValid`, and the VCU's codes clear when it
+    goes quiet.
+- **Why:** A VCU fault commands zero current, so the car loses propulsion; a red dot
+  alone does not tell the driver why. The VCU spec asks dashboards to show
+  `warning_code` and refusals, and holds a refusal for 1 s precisely so a dashboard can.
+  The amber subset is the warnings that stop the car driving; the rest (power limits,
+  `REGEN_NOT_HEARD`) are normal running and would hold the dot amber for nothing.
+- **Considered:** Amber for any warning — rejected, `REGEN_NOT_HEARD` alone would hold
+  it amber permanently on a car whose driver dashboard does not send `DashboardRegen`.
+  A banner for the startup waits ("SELECT NEUTRAL") — left out for now: it would put a
+  warning up at every power-on. An alert for a device going silent — rejected in favour
+  of the dot; the VCU raises `MOTOR CONTROLLER LOST` itself after 4 s.
+- **Details:** `ui-layout.md` (Footer, Alerts); `vcu::kWarningsForStatus` in
+  `src/VcuDecoder.h`.
+
+### D27: Lap mode removed
+
+- **Date:** 3 Dec · **Decided by:** Juan · **Scope:** MVP + competition · **Status:**
+  Current
+- **Decision:** Lap mode is gone: the `L` key, the lap delta above the speed, the "LAP
+  MODE" caption, and `lapModeActive` / `targetDeltaTime` in the backend.
+- **Why:** A circuit-racing (iESC) feature. The BWSC route has no laps, and its only
+  source was the simulator.
+- **Considered:** Nothing; it was on the roadmap since the BWSC refocus.
+- **Details:** `roadmap.md`.
+
 ---
 
 ## Responsibilities
@@ -427,12 +469,12 @@ Move each one into an entry above once it is answered.
 | LV bus voltage and connection point for the competition car | Electrical team | 5 Mar 2027 |
 | Connector family for power and the shell separation point | Dashboard team, electrical | 5 Mar 2027 |
 | Mount concept: position against the vision envelope, bracket, enclosure | Dashboard team, mechanics | Before Static Scrutineering, 16 Aug 2027 |
-| Should a VCU warning or refused request (`VCUError`) raise a driver alert, or only the VCU dot | VCU owner, dashboard team | Before driving with the dashboard |
+| One motor-temperature threshold for the VCU (latches `OVERHEAT` at 80 °C) and the dashboard (warns 80–100 °C, critical above 100 °C) | VCU owner, dashboard team | Before driving with the dashboard |
 | Blinker and hazard message: ID and layout ("indicator requested" is enough) | Lights owner | Static Scrutineering, 16 Aug 2027 (Reg. 2.25.1) |
 
 The competition questions come from `hardware/wiring.md` §5.
 
-**Answered since the log started:** the CAN-H colour (D21, 26 Nov). The Pi box's inside
+**Answered since the log started:** the CAN-H colour (D21, 26 Nov); whether VCU warnings and refusals reach the driver (D26, 3 Dec). The Pi box's inside
 layout now exists in mdust-cad, `projects/dashboard-pi-box` (D18).
 
 ---

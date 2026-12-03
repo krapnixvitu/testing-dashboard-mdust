@@ -400,14 +400,62 @@ void testVcuStatusFromFrames()
     check(data.vcuStatus() == VehicleData::DeviceStatus::Fault, "a latched fault is red");
     check(data.vcuErrorCode() == 0x0100, "error code kept for the debug screen");
 
-    const uint8_t clear[8] = {0, 0, 0, 0, 0x20, 0, 0, 0};  // WAIT_NEUTRAL warning only
-    data.applyDecodedVcuFrame(vcu::decode(vcu::kIdError, clear, vcu::kDlcError));
-    check(data.vcuStatus() == VehicleData::DeviceStatus::Healthy,
-          "a warning alone does not turn the dot");
+    const uint8_t waiting[8] = {0, 0, 0, 0, 0x20, 0, 0, 0};  // WAIT_NEUTRAL warning only
+    data.applyDecodedVcuFrame(vcu::decode(vcu::kIdError, waiting, vcu::kDlcError));
+    check(data.vcuStatus() == VehicleData::DeviceStatus::Warning,
+          "waiting for Neutral is amber: the VCU is holding the car");
 
+    // warning_code is bytes 4-5, little endian. BUS_CURRENT_LIMIT is bit 3,
+    // REGEN_NOT_HEARD bit 10: the car drives normally with either.
+    const uint8_t limiting[8] = {0, 0, 0, 0, 0x08, 0x04, 0, 0};
+    data.applyDecodedVcuFrame(vcu::decode(vcu::kIdError, limiting, vcu::kDlcError));
+    check(data.vcuStatus() == VehicleData::DeviceStatus::Healthy,
+          "a current limit or a missing regen limit is not amber");
+    check(data.vcuWarningCode() == 0x0408, "but both stay readable for the debug screen");
+
+    // Bit 1 was NOT_STATIONARY in interface v1; v2 retired it.
+    const uint8_t retired[8] = {0x02, 0x00, 0, 0, 0, 0, 0, 0};
+    data.applyDecodedVcuFrame(vcu::decode(vcu::kIdError, retired, vcu::kDlcError));
+    check(data.vcuErrorCode() == 0, "retired fault bits are dropped");
+    check(data.vcuStatus() == VehicleData::DeviceStatus::Healthy, "and do not turn the dot red");
+
+    const uint8_t faultAndWaiting[8] = {0x00, 0x02, 0x00, 0x02, 0x20, 0, 0, 0};
+    data.applyDecodedVcuFrame(vcu::decode(vcu::kIdError, faultAndWaiting, vcu::kDlcError));
+    check(data.vcuStatus() == VehicleData::DeviceStatus::Fault, "a fault outranks a warning");
+
+    data.applyDecodedVcuFrame(vcu::decode(vcu::kIdError, limiting, vcu::kDlcError));
     data.applyDecodedVcuFrame(vcuStateFrame(vcu::kDirectionNeutral, vcu::kModeOnePedal,
                                             vcu::kStateFault));
     check(data.vcuStatus() == VehicleData::DeviceStatus::Fault, "the FAULT state is red");
+}
+
+void testVcuRefusalHeld()
+{
+    std::printf("A refused request is held long enough to read\n");
+
+    VehicleData data;
+    // DIRECTION refused because MOVING: bytes 6-7.
+    const uint8_t refused[8] = {0, 0, 0, 0, 0, 0, vcu::RequestDirection, vcu::ReasonMoving};
+    const uint8_t none[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+
+    data.applyDecodedVcuFrame(vcu::decode(vcu::kIdError, refused, vcu::kDlcError));
+    check(data.vcuRefusedRequest() == vcu::RequestDirection, "refused request shown");
+    check(data.vcuRefusalReason() == vcu::ReasonMoving, "with its reason");
+    check(data.vcuStatus() == VehicleData::DeviceStatus::Healthy, "a refusal is not a fault");
+
+    // The VCU goes back to NONE after 1 s. Keep it alive with NONE frames and
+    // check the refusal outlives them.
+    for (int i = 0; i < 3; ++i) {
+        waitMs(600);
+        data.applyDecodedVcuFrame(vcu::decode(vcu::kIdError, none, vcu::kDlcError));
+    }
+    check(data.vcuRefusedRequest() == vcu::RequestDirection,
+          "still shown 1.8 s later, after NONE frames");
+
+    waitMs(600);
+    data.applyDecodedVcuFrame(vcu::decode(vcu::kIdError, none, vcu::kDlcError));
+    check(data.vcuRefusedRequest() == vcu::RequestNone, "cleared once the hold runs out");
+    check(data.vcuRefusalReason() == vcu::ReasonNone, "reason cleared with it");
 }
 
 void testWatchdogsExpire()
@@ -422,8 +470,15 @@ void testWatchdogsExpire()
     data.applyDecodedVcuFrame(vcuStateFrame(vcu::kDirectionForward));
     const uint8_t ok[8] = {0x88, 0x13, 0, 0, 0, 0, vcu::AcceleratorOk, 0};
     data.applyDecodedVcuFrame(vcu::decode(vcu::kIdPedalState, ok, vcu::kDlcPedalState));
+    // A latched PEDAL_SENSOR fault and a refusal, both of which must go with
+    // the VCU rather than outlive it as a stale alert.
+    const uint8_t fault[8] = {0x00, 0x02, 0x00, 0x02, 0, 0, vcu::RequestReset,
+                              vcu::ReasonFaultActive};
+    data.applyDecodedVcuFrame(vcu::decode(vcu::kIdError, fault, vcu::kDlcError));
     data.noteGpsFrame();
 
+    check(data.vcuErrorCode() == 0x0200 && data.vcuRefusedRequest() == vcu::RequestReset,
+          "VCU fault and refusal present before the wait");
     check(data.motorValid() && data.pedalValid(), "all live before the wait");
     check(data.gpsStatus() == VehicleData::DeviceStatus::Healthy, "GPS dot green");
 
@@ -436,6 +491,9 @@ void testWatchdogsExpire()
     check(data.vcuStatus() == VehicleData::DeviceStatus::Fault, "VCU dot red once lost");
     check(data.driveMode().isEmpty(), "gear unknown once the VCU is lost");
     check(!data.pedalValid(), "pedal invalid once the VCU is lost");
+    check(data.vcuErrorCode() == 0 && data.vcuWarningCode() == 0,
+          "VCU codes cleared once it is lost: no stale fault alert");
+    check(data.vcuRefusedRequest() == 0, "refusal cleared once the VCU is lost");
     check(!data.canHealthy(), "bus unhealthy with nothing arriving");
 
     waitMs(2000);
@@ -481,6 +539,7 @@ int main(int argc, char *argv[])
     testGearFromVcuState();
     testPedalFromVcu();
     testVcuStatusFromFrames();
+    testVcuRefusalHeld();
     testSimulatorStandsInForMotorAndVcu();
     testWatchdogsExpire();
 

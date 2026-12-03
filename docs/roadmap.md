@@ -33,7 +33,7 @@ procedure and open questions: **`docs/hardware/mvp-week48-plan.md`**.
 - ☐ Bench rig: 12 V → buck → Pi, Riverdi 7″ on 12 V, Waveshare CAN HAT up (plan §4)
 - ☐ Debug dashboard rebuilt, keeping speed, indicators, hazard and ESS warnings visible
 - ☐ Kiosk autostart at boot (pulled forward from Stage 5)
-- ☐ Remove lap mode
+- ✅ Remove lap mode (3 Dec)
 - ✅ Race screen ready for the real bus (3 Dec): the kernel filter admits the VCU and GPS
   ranges and short frames; gear, pedal and VCU health decoded from the VCU; each footer
   dot follows its own device; motor-controller readings show `--` when it is silent
@@ -139,9 +139,9 @@ Status per item is in `docs/regulatory-compliance.md`; the rules are in
 - ☐ **Decide on the CAN board for the car.** The hand-modified MCP2515 board is fine on
   the bench; flying leads over 3000 km of road vibration are not. See
   `docs/hardware/wiring.md`.
-- ☐ **Remove lap mode.** A circuit-racing feature (`L` key, lap delta, "LAP MODE"
-  caption, `lapModeActive` / `targetDeltaTime`). The BWSC route has no laps, and its only
-  source is the simulator.
+- ✅ **Remove lap mode** (3 Dec). A circuit-racing leftover (`L` key, lap delta, "LAP
+  MODE" caption, `lapModeActive` / `targetDeltaTime`); the BWSC route has no laps. No
+  other track-only code remained.
 - ☐ **Measure the Pi + panel draw.** Likely 10–15 W, i.e. roughly 3–4 % of the 11 MJ
   (≈ 3.06 kWh) Challenger energy limit over a 9-hour day.
 - ☐ **Ask about the isolation monitor.** Reg. 2.27.9 requires one, but says nothing
@@ -184,23 +184,18 @@ Status per item is in `docs/regulatory-compliance.md`; the rules are in
   fall back to near-black on near-black. **Also a compliance problem** — see the Debug
   item under Must. Retiring it is the simplest fix for both.
 - **Alert logic is duplicated** between `RaceDashboard.qml` and `DebugDashboard.qml`;
-  threshold changes must be made in both. Debug was ported only far enough to keep
-  building. Disappears if Debug mode is retired.
+  threshold changes must be made in both. **Race is the reference**: since 3 Dec it also
+  raises VCU faults and refusals and gates motor-controller alerts on `motorValid`, which
+  Debug does not. Disappears if Debug mode is retired or the logic moves to C++.
 - **`DebugDashboard`'s critical overlay is not speed-gated.** Race Mode only shows the
   full-screen takeover when stopped; the debug view takes over at any speed.
 - **Dead plumbing.** DSP board temperature, bus current, amp-hours and motor RPM are
   decoded and passed into components that no longer display them.
-- **Motor-controller alerts can outlive the motor controller.** When it goes silent the
-  readings blank to `--`, but the alert logic still evaluates the last temperatures and
-  error flags, so a warning raised just before the loss stays up. (Before it is ever
-  heard the values are NaN and every comparison is false, so nothing fires.) The alert
-  logic is duplicated in Debug, so it was left alone on 3 Dec. Gate it on `motorValid`
-  when the duplication goes.
-- **VCU warnings and refusals are decoded but not shown.** `vcuWarningCode`, and the
-  refused request behind `VCUError`, reach `VehicleData`; the race screen shows only the
-  VCU dot, red on an error code or the FAULT state. Whether a refusal (for example a gear
-  change refused above the speed limit) deserves a driver alert is an open question for
-  the VCU owner.
+- **The motor-temperature warning band may never be seen.** The dashboard warns at
+  80–100 °C ("REDUCE POWER") and goes critical above 100 °C, but the VCU latches
+  `OVERHEAT` at **80 °C** (motor, heat sink or DSP) and commands zero current. On the car
+  the driver will see `DRIVE OVERHEAT · STOP SAFELY` at 80 °C instead. Agree one set of
+  thresholds with the VCU owner, then change both.
 - **The pedal bar's zones are the full-speed values.** The VCU shrinks the regen zone
   below 10 km/h and the coast zone below 5 km/h; the bar does not, so at walking pace the
   marker can sit in "regen" while the car is actually coasting or driving.
