@@ -478,6 +478,57 @@ detail is in `CLAUDE.md` (Invariants) and `ui-layout.md`.
   the VCU's wheel radius, as the VCU does. Published as `pedalRegenEnd` /
   `pedalCoastEnd`; drawn by `qml/PedalBar.qml`. Change it together with the VCU repo.
 
+### D30: On the Pi, a CAN interface that will not open is retried, never replaced by the simulator
+
+- **Date:** 10 Dec · **Decided by:** Juan (asked for the fixes the car needs; detail by
+  Claude) · **Scope:** MVP + competition · **Status:** Current
+- **Decision:** On Linux the simulator runs only with `--simulate`. If `can0` cannot be
+  opened, the dashboard shows a dead bus (red CAN dot, every reading `--`) and tries again
+  every 2 s, logging the reason only when it changes. Windows, which has no SocketCAN,
+  still uses the simulator.
+- **Why:** The fallback put a moving car on screen with every dot green, the CAN dot
+  included, and nothing said it was fake. In the car that is invented data in front of the
+  driver; on the bench it makes a dead HAT look like a working one. The retry also picks up
+  a HAT whose driver loads after the dashboard starts.
+- **Considered:** Keeping the fallback with a "SIMULATED" banner — still shows invented
+  numbers, and needs a QML branch on real-vs-simulated, which the architecture forbids.
+  Exiting with an error — leaves a blank panel in the car with no hint why.
+- **Details:** `main.cpp` (source selection), `SocketCanReader::open()`.
+
+### D31: Temperature alerts have 2 °C of hysteresis; the flash follows the alert, not its text
+
+- **Date:** 10 Dec · **Decided by:** Juan (as D30) · **Scope:** MVP + competition ·
+  **Status:** Current. Adds to D28; the thresholds are unchanged
+- **Decision:** Motor and heat-sink alerts switch on above 70 °C (warning) and 80 °C
+  (critical) as before, but each switches off only once the reading is 2 °C back below its
+  line (68 °C, 78 °C). The 5 s background flash re-arms when the alert changes, not when
+  the number in its text does: `MOTOR 75°C` becoming `MOTOR 76°C` is the same warning.
+- **Why:** A reading sitting on 70.0 slid the banner in and out about once a second, and
+  one on 80.0 flipped it between amber and red. The motor warning's text carries the
+  temperature, and the flash was keyed on that text, so it restarted on every degree —
+  a strobe for the whole of a long hot climb, which is what the hold-steady rule exists to
+  prevent. D28 made this likely by moving the warning down to 70 °C.
+- **Considered:** Dropping the number from the warning — the temperature is useful in the
+  banner. Smoothing the reading — slows the critical, which must not wait.
+- **Details:** `_tempHysteresisC` and the four latches in `qml/RaceDashboard.qml`; the
+  flash identity is `_alertIdentity`. The TempBar dot keeps plain thresholds.
+
+### D32: A lost BMS turns its dot red; BMS readings are unknown until each one arrives
+
+- **Date:** 10 Dec · **Decided by:** Juan (as D30) · **Scope:** MVP + competition ·
+  **Status:** Current
+- **Decision:** The BMS dot follows the same rule as MOTOR and VCU: grey before the BMS
+  is first heard, green while it reports, **red once heard and then quiet for 3 s**. Each
+  BMS reading (pack temperature, cell voltages, pack current) is unknown (`--`) until the
+  frame that carries it arrives, and is cleared again when the BMS is lost.
+- **Why:** A lost BMS used to go grey, the same as a BMS that was never fitted, so losing
+  it mid-drive showed no "tell the pits". And the readings started at 0, while the BMS
+  counts as alive on any of its frames, which arrive about a second apart: PACK could show
+  a green `0°C`, and once the ESS limits are set, a 0 V cell would raise a false
+  `ESS CELL UNDER-VOLTAGE` critical at every start.
+- **Details:** `bmsStatus` and `clearBmsReadings()` in `src/VehicleData.*`; the BMS dot in
+  `qml/RaceDashboard.qml`; the PACK row in `qml/TempBar.qml`.
+
 ---
 
 ## Responsibilities

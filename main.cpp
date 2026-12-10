@@ -4,6 +4,7 @@
 #include <QGuiApplication>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
+#include <QTimer>
 
 #include "src/SocketCanReader.h"
 #include "src/VehicleData.h"
@@ -81,11 +82,19 @@ int main(int argc, char *argv[])
 
     VehicleData vehicleData;
 
-    // Source selection. Real CAN is preferred when available; anything that
-    // stops it working falls back to the simulator with a warning rather than
-    // leaving the driver looking at a dead screen.
+    // Source selection.
+    //
+    // The simulator runs only when asked for (--simulate) or on a platform with
+    // no SocketCAN at all (Windows). On the Pi, a CAN interface that will not
+    // open does NOT fall back to it: the screen shows a dead bus -- red CAN
+    // dot, every reading "--" -- and the interface is retried every 2 s, so a
+    // HAT whose driver loads after the dashboard starts is picked up on its
+    // own. It used to fall back to the simulator, which put a believable moving
+    // car with every dot green in front of the driver, and hid a dead HAT
+    // during bring-up (decision D30).
     SocketCanReader canReader(&vehicleData);
     VehicleSimulator simulator(&vehicleData);
+    QTimer canRetry;
 
     bool useSimulator = parser.isSet(simulateOption);
 
@@ -94,20 +103,32 @@ int main(int argc, char *argv[])
         useSimulator = true;
     }
 
-    if (!useSimulator) {
+    if (useSimulator) {
+        simulator.start();
+    } else {
         const QString interfaceName = parser.value(interfaceOption);
         if (canReader.open(interfaceName)) {
-            qInfo("Reading CAN frames from %s.", qUtf8Printable(interfaceName));
+            qInfo("Listening on %s.", qUtf8Printable(interfaceName));
         } else {
-            qWarning("Could not open %s (%s); using simulator.",
+            qWarning("Could not open %s (%s). Showing no data and retrying every 2 s.",
                      qUtf8Printable(interfaceName),
                      qUtf8Printable(canReader.lastError()));
-            useSimulator = true;
+            canRetry.setInterval(2000);
+            QObject::connect(&canRetry, &QTimer::timeout, &app,
+                             [&canReader, &canRetry, interfaceName]() {
+                const QString before = canReader.lastError();
+                if (canReader.open(interfaceName)) {
+                    qInfo("Listening on %s.", qUtf8Printable(interfaceName));
+                    canRetry.stop();
+                } else if (canReader.lastError() != before) {
+                    // Log only when the reason changes, not every 2 s.
+                    qWarning("Still cannot open %s (%s).", qUtf8Printable(interfaceName),
+                             qUtf8Printable(canReader.lastError()));
+                }
+            });
+            canRetry.start();
         }
     }
-
-    if (useSimulator)
-        simulator.start();
 
     QQmlApplicationEngine engine;
     engine.rootContext()->setContextProperty(QStringLiteral("backend"), &vehicleData);

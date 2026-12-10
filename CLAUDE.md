@@ -83,7 +83,7 @@ Development keyboard controls are tabulated in `docs/ui-layout.md`.
 | `src/VehicleSimulator.h/.cpp` | Timer-driven synthetic drive cycle. All platforms. |
 
 Single integration point: `VehicleData` is exposed to QML as the context property
-`backend` (`main.cpp:73`).
+`backend` (`main.cpp:134`).
 
 ## Invariants — the rules that break silently
 
@@ -100,7 +100,7 @@ they are written down.
 - **Liveness is per device, not per bus.** `canHealthy` only says *some* frame arrived;
   the VCU's drive command (`0x501`) arrives every 10 ms whether the motor controller is
   alive or not. A device's dot and its readings follow frames from **that device's own
-  IDs** (`motorValid`, `vcuStatus`, `bmsValid`).
+  IDs** (`motorValid`, `vcuStatus`, `bmsValid`/`bmsStatus`).
 - **Gear is owned by CAN, not by the dashboard.** It comes from `VCUState` (`0x604`).
   `VehicleData::setDriveMode()` — the QML-writable path — returns early unless the backend
   is simulator-fed. Keyboard gear input is development-only fake data. The rule lives in
@@ -137,6 +137,14 @@ they are written down.
   page or overlay may cover or replace them unless gated on `backend.vehicleStopped`, the
   way `CriticalOverlay` is. **Debug mode currently breaks this** (it has no arrows or
   hazard triangle) — see `docs/roadmap.md` before adding any in-car mode input.
+- **On the Pi, the simulator runs only when asked for** (`--simulate`). A CAN interface
+  that will not open is retried, never replaced by fake data: a believable moving car
+  with every dot green is the worst thing this screen could show (D30). Windows has no
+  SocketCAN and is the one platform that falls back.
+- **The CAN socket must stay non-blocking.** `SocketCanReader::onReadyRead()` drains
+  until `read()` reports the queue empty; on a blocking socket that read waits for the
+  next frame instead, and with a frame every 10 ms the GUI thread never gets back to the
+  event loop. Nothing on Windows exercises this.
 - **QML must never branch on real-vs-simulated.** This is why `VehicleSimulator` is
   plain cross-platform C++ rather than a Windows-only mock: both platforms exercise the
   same backend path, so Windows testing means something. Only `SocketCanReader` is

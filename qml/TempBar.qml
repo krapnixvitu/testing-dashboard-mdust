@@ -15,8 +15,10 @@ Item {
     property bool motorValid: true
     // Where the motor dot turns amber and red, in degC. The race screen binds
     // these to its alert thresholds (warn 70, critical 80, following the
-    // VCU's 80 C cut-out) so the dot and the banner change together. The
-    // defaults are the old 80/100, kept for any parent that does not bind them.
+    // VCU's 80 C cut-out). The dot uses them plainly; the banner adds 2 C of
+    // hysteresis on the way down (D31), so while cooling through 68-70 or 78-80
+    // the dot can be a step below the banner. The defaults are the old 80/100,
+    // kept for any parent that does not bind them.
     property real motorWarnAt: 80.0
     property real motorCriticalAt: 100.0
 
@@ -86,7 +88,9 @@ Item {
             uiScale: root.uiScale
             label: "PACK"
             value: root.packTemp
-            valid: root.bmsValid
+            // Both: the BMS is reporting AND this reading has arrived. The
+            // temperature frame can trail the BMS's first frame by a second.
+            valid: root.bmsValid && isFinite(root.packTemp)
             dotColor: root._tempColor(root.packTemp, 45, 60)
             textColor: root.textColor
         }

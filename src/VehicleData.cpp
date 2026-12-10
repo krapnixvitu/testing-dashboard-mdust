@@ -362,14 +362,42 @@ void VehicleData::petBmsWatchdog()
         return;
 
     setBmsValid(true);
+    setDeviceStatus(m_bmsStatus, DeviceStatus::Healthy, &VehicleData::bmsStatusChanged);
     m_bmsWatchdog.start();
 }
 
 void VehicleData::onBmsWatchdogTimeout()
 {
     // The BMS went quiet. Blank the readouts rather than leaving the last
-    // reading on screen, where it would look like a live measurement.
+    // reading on screen, where it would look like a live measurement, and
+    // turn its dot red: it was heard, so this is a loss, not an absence.
+    //
+    // The readings are cleared too, unlike the motor controller's. When the
+    // BMS comes back, bmsValid returns with its first frame, but each reading
+    // only with the frame that carries it, up to ~1 s later. Kept, the old
+    // values would show (and be judged against the ESS limits) as live in
+    // that gap.
     setBmsValid(false);
+    setDeviceStatus(m_bmsStatus, DeviceStatus::Fault, &VehicleData::bmsStatusChanged);
+    clearBmsReadings();
+}
+
+void VehicleData::clearBmsReadings()
+{
+    const auto clear = [](qreal &field, void (VehicleData::*signal)(), VehicleData *self) {
+        if (!std::isnan(field)) {
+            field = kUnknown;
+            emit (self->*signal)();
+        }
+    };
+    clear(m_cellVoltageMax, &VehicleData::cellVoltageMaxChanged, this);
+    clear(m_cellVoltageMin, &VehicleData::cellVoltageMinChanged, this);
+    clear(m_packDeltaV, &VehicleData::packDeltaVChanged, this);
+    clear(m_netCurrent, &VehicleData::netCurrentChanged, this);
+    clear(m_packTemp, &VehicleData::packTempChanged, this);
+    clear(m_packTempMin, &VehicleData::packTempMinChanged, this);
+    clear(m_stateOfCharge, &VehicleData::stateOfChargeChanged, this);
+    recomputeEssFlags();
 }
 
 void VehicleData::setBmsValid(bool v)
@@ -675,6 +703,8 @@ void VehicleData::setSimulated(bool v)
         m_bmsValid = v;
         emit bmsValidChanged();
     }
+    setDeviceStatus(m_bmsStatus, v ? DeviceStatus::Healthy : DeviceStatus::Unknown,
+                    &VehicleData::bmsStatusChanged);
 
     if (v) {
         m_watchdog.stop();

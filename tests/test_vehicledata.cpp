@@ -134,6 +134,23 @@ void testBmsValidityFollowsBmsFrames()
     bus.busCurrent = 10.0f;
     data.applyDecodedFrame(bus);
     check(!data.bmsValid(), "a WaveSculptor frame does not validate the BMS");
+    check(data.bmsStatus() == VehicleData::DeviceStatus::Unknown, "BMS dot grey before it is heard");
+
+    // A BMS frame the dashboard does not decode (0x103/0x104 are enabled on the
+    // BMS) proves the BMS is alive, but carries none of its readings. They must
+    // stay unknown, not read as a plausible 0.
+    bms::DecodedFrame other;
+    other.kind = bms::FrameKind::Unknown;
+    data.applyDecodedBmsFrame(other);
+    check(data.bmsValid(), "any BMS frame proves the BMS is alive");
+    check(data.bmsStatus() == VehicleData::DeviceStatus::Healthy, "BMS dot green once heard");
+    check(std::isnan(data.packTemp()) && std::isnan(data.packTempMin()),
+          "pack temperatures unknown until their frame arrives, not 0");
+    check(std::isnan(data.cellVoltageMin()) && std::isnan(data.cellVoltageMax())
+              && std::isnan(data.packDeltaV()),
+          "cell voltages unknown until their frame arrives, not 0");
+    check(std::isnan(data.netCurrent()), "pack current unknown until its frame arrives");
+    check(data.essFlags() == 0, "unknown readings raise no ESS flag");
 
     bms::DecodedFrame temps;
     temps.kind = bms::FrameKind::CellTemps;
@@ -476,6 +493,11 @@ void testWatchdogsExpire()
                               vcu::ReasonFaultActive};
     data.applyDecodedVcuFrame(vcu::decode(vcu::kIdError, fault, vcu::kDlcError));
     data.noteGpsFrame();
+    bms::DecodedFrame pack;
+    pack.kind = bms::FrameKind::CellTemps;
+    pack.cellTempMax = 35.0f;
+    pack.cellTempMin = 30.0f;
+    data.applyDecodedBmsFrame(pack);
 
     check(data.vcuErrorCode() == 0x0200 && data.vcuRefusedRequest() == vcu::RequestReset,
           "VCU fault and refusal present before the wait");
@@ -498,8 +520,16 @@ void testWatchdogsExpire()
     check(std::isnan(data.pedalRegenEnd()) && std::isnan(data.pedalCoastEnd()),
           "pedal zones unknown once the motor controller is lost");
 
+    check(data.bmsValid() && data.bmsStatus() == VehicleData::DeviceStatus::Healthy,
+          "BMS still live at 1.3 s: it gets a longer window");
+
     waitMs(2000);
     check(data.gpsStatus() == VehicleData::DeviceStatus::Fault, "GPS lost after 3 s");
+    check(!data.bmsValid(), "BMS lost after 3 s");
+    check(data.bmsStatus() == VehicleData::DeviceStatus::Fault,
+          "BMS dot red once lost, not grey like a BMS never fitted");
+    check(std::isnan(data.packTemp()),
+          "BMS readings cleared once lost, so none returns as live before its frame");
 }
 
 // The pedal bar's zones are the VCU's, at the motor's speed. Expected values

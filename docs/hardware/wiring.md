@@ -45,15 +45,15 @@ matching software change in the same go.
 
 | Fact | Current value | Where the software encodes it | Status |
 | :--- | :--- | :--- | :--- |
-| CAN controller | MCP2515 on **SPI0**, chip select **CE0** (pin 24) | `dtoverlay=mcp2515-can0` in `/boot/firmware/config.txt` | Bench-verified wiring per `pi-setup.md` Stage 3 |
+| CAN controller | MCP2515 on **SPI0**, chip select **CE0** (pin 24) | `dtoverlay=mcp2515-can0` in `/boot/firmware/config.txt` | Wiring per `pi-setup.md` Stage 3; **not yet bench-tested** with the MVP's Waveshare HAT |
 | SPI pins | MISO pin 21, MOSI pin 19, SCLK pin 23 | Fixed by SPI0 | — |
 | CAN interrupt | `INT` → **GPIO25** (pin 22) | `interrupt=25` in the overlay | — |
 | Logic supply to the CAN board | **3.3 V** (pin 1 or 17), not 5 V — Pi GPIO is not 5 V tolerant | — | — |
-| MCP2515 crystal | Configured **8 MHz** | `oscillator=8000000` in the overlay | **Not confirmed** — read the can's marking. Wrong value = wrong bitrate, silent |
+| MCP2515 crystal | **12 MHz** on the Waveshare RS485 CAN HAT (8 MHz on boards made before Aug 2019) | `oscillator=12000000` in the overlay | **Read the can's marking** before configuring. Wrong value = wrong bitrate, silent |
 | Bitrate | **500 kbit/s** | `ip link set can0 type can bitrate 500000` | Must match every node on the car |
 | Interface name | `can0` | `--can-interface` default | — |
-| Frames accepted | Standard `0x400`–`0x41F`, `0x500`–`0x51F`; extended `0x100`–`0x107` | Kernel filter in `src/SocketCanReader.cpp` | A new device outside these ranges is invisible |
-| Frame length | DLC 8 only | `src/SocketCanReader.cpp` drops `can_dlc < 8` | — |
+| Frames accepted | Standard `0x400`–`0x41F`, `0x500`–`0x51F`, `0x600`–`0x607` (VCU), `0x708`–`0x70F` (GPS); extended `0x100`–`0x107` (BMS) | Kernel filter in `src/SocketCanReader.cpp` | A new device outside these ranges is invisible |
+| Frame length | Any DLC; each decoder refuses a frame shorter than its own message | `src/*Decoder.cpp` | The VCU's `0x600` is DLC 7 and `0x604` DLC 6 by design |
 | Display | HDMI via the Pi's **micro**-HDMI port | — | |
 | Case fans | Joy-it aluminium case, two fans on **5 V pin 4 and GND pin 6** | — | Keep the CAN board on a different GND pin. MVP wiring: `mvp-week48-plan.md` §2 |
 | Panel resolution | 800×480 (5″) or 1024×600 (7″) | `--panel 5in\|7in`; UI scales from an 800×480 reference | Panel not yet chosen |

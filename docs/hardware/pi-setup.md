@@ -158,9 +158,8 @@ apt search qml6-module | grep -i <module name>
 > instead, and anything below is worth re-checking before using a recent Qt feature.)
 > The Windows dev machine has 6.10.1, so dev and target are two minor versions apart.
 >
-> What this permits: Qt 6.7 additions are safe. `PedalBar.qml` uses per-corner radius
-> (`topLeftRadius`) and `font.features` for tabular figures, neither of which exists in
-> 6.4. What it does not permit is assuming parity with the dev machine — Windows will
+> What this permits: Qt 6.7 additions are safe. The newest feature the race screen uses
+> is `font.features` (Qt 6.6), for tabular figures, which does not exist in 6.4. What it does not permit is assuming parity with the dev machine — Windows will
 > still happily compile things the Pi cannot, so a Pi build remains the real check.
 
 ### Get the code and build it
@@ -245,9 +244,9 @@ Keys to try:
 
 | Key | Expected |
 |---|---|
-| `→` `←` | Gear cycles D / N / R. In **N** the speed number is replaced by the team logo |
-| `W` | Amber warning banner slides down from the top |
-| `C` | Screen flashes red with "STOP VEHICLE IMMEDIATELY" |
+| `→` `←` | Gear cycles D / N / R. In **N**, once below 5 km/h, the speed number is replaced by the team logo (the simulated speed ignores the gear) |
+| `W` | Amber flash and a banner up from the bottom: `TEST WARNING` |
+| `C` | Red: `STOP SAFELY` / `TEST CRITICAL FAULT`, as a banner while moving and full screen when stopped |
 | `D` | Switches to Debug mode |
 | `Esc` | Quits (only wired up in `--kiosk` mode) |
 
@@ -256,9 +255,9 @@ Keys to try:
 > broken. That is a known issue, not something you have misconfigured. Press `D`
 > again to return to Race mode.
 
-Some readouts show `--` and the BMS dot is grey. That is correct and
-intentional: those values come from a battery management system we have not
-connected yet, and showing a plausible number for absent hardware is exactly the
+The GPS and TELEM dots are grey. That is correct and intentional: the simulator
+stands in for the motor controller, the VCU and the BMS, but not for those two, and
+grey means *never heard* — showing a healthy state for absent hardware is exactly the
 failure mode we designed against.
 
 Once this stage works, every remaining problem is CAN-related.
@@ -325,6 +324,10 @@ while true; do cansend vcan0 402#0000F04200002041; sleep 0.2; done
 POWER reads 1200 W within 10 s (it is a 10 s average). Press Ctrl+C: within a second the
 MOTOR dot turns red and the left card goes back to `--` — the motor controller's own
 watchdog. A single `cansend` without the loop only shows for that one second.
+
+If instead the screen freezes on the first frame — nothing updates, the dots never go
+red after Ctrl+C, `Esc` does nothing — the build predates 10 Dec, when the CAN socket was
+made non-blocking. Pull and rebuild.
 
 Reading that frame: `402` is the ID, `#` separates, then 8 bytes of hex. The
 numbers are IEEE-754 floats stored least-significant-byte-first, which is why
@@ -692,8 +695,8 @@ Stage 1's install command above).
 **`candump` shows frames but the dashboard ignores them.**
 The message ID is probably outside the ranges we listen to. For efficiency, the
 app asks the kernel to discard everything except standard `0x400`–`0x41F` (motor
-controller), standard `0x500`–`0x51F` (driver controls) and **extended**
-`0x100`–`0x107` (BMS). Frame format is part of the filter, so a standard frame at
+controller), standard `0x500`–`0x51F` (driver controls), standard `0x600`–`0x607`
+(VCU), standard `0x708`–`0x70F` (GPS) and **extended** `0x100`–`0x107` (BMS). Frame format is part of the filter, so a standard frame at
 `0x100` is rejected just as an extended one at `0x400` is. `candump` opens its own
 unfiltered connection, so it sees *everything* regardless — which is exactly why
 this symptom is so confusing. The frame really is arriving; we're deliberately
@@ -717,10 +720,14 @@ termination.
 No frame has arrived for 500 ms. This is the watchdog working correctly — the
 dashboard is telling you the bus went quiet, so investigate the bus, not the app.
 
-**The dashboard runs but every value is fake or inert.**
-It failed to open the CAN interface and fell back to the simulator. Look at the
-startup messages in the terminal: it logs either `SocketCAN unavailable on this
-platform` or the specific error from trying to open the interface.
+**Every value is `--` and the CAN dot is red from the start.**
+Look at the startup messages in the terminal. `Could not open can0 (...)` means the
+interface does not exist yet (HAT not detected, overlay or crystal wrong, driver not
+loaded); the dashboard keeps retrying every 2 s and picks it up on its own once it
+appears. It never switches to fake data on the Pi — only `--simulate` does that.
+`Listening on can0.` means it opened: then the interface is probably still DOWN, or
+nothing is transmitting. A `CAN read error: ...` line names what went wrong after it
+opened.
 
 **Missing QML module errors at startup.**
 A `qml6-module-*` package is missing. `QtQuick.Shapes` is the easiest one to

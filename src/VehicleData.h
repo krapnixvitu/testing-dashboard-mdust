@@ -107,6 +107,11 @@ private:
     Q_PROPERTY(qreal packDeltaV READ packDeltaV NOTIFY packDeltaVChanged)
     Q_PROPERTY(bool bmsFault READ bmsFault NOTIFY bmsFaultChanged)
     Q_PROPERTY(bool bmsValid READ bmsValid NOTIFY bmsValidChanged)
+    // The BMS footer dot: Unknown (grey) before its first frame, Healthy while
+    // it reports, Fault (red) once heard and then quiet for 3 s -- the same
+    // rule as MOTOR and VCU. bmsValid alone could not tell "never fitted" from
+    // "lost mid-drive", so a lost BMS used to turn its dot grey.
+    Q_PROPERTY(DeviceStatus bmsStatus READ bmsStatus NOTIFY bmsStatusChanged)
     // Decoded but not displayed: the BMS's SoC output is faulty and under
     // investigation, so the battery readout still derives a percentage from
     // voltage. When the BMS is fixed, rebind InfoBar to this.
@@ -225,6 +230,7 @@ public:
     DeviceStatus vcuStatus() const { return m_vcuStatus; }
     DeviceStatus gpsStatus() const { return m_gpsStatus; }
     DeviceStatus telemetryStatus() const { return m_telemetryStatus; }
+    DeviceStatus bmsStatus() const { return m_bmsStatus; }
     int vcuState() const { return m_vcuState; }
     int vcuErrorCode() const { return m_vcuErrorCode; }
     int vcuWarningCode() const { return m_vcuWarningCode; }
@@ -322,6 +328,7 @@ signals:
     void vcuStatusChanged();
     void gpsStatusChanged();
     void telemetryStatusChanged();
+    void bmsStatusChanged();
     void vcuStateChanged();
     void vcuErrorCodeChanged();
     void vcuWarningCodeChanged();
@@ -346,6 +353,7 @@ private:
     void petBmsWatchdog();
     void onBmsWatchdogTimeout();
     void setBmsValid(bool v);
+    void clearBmsReadings();
     void petWatchdog();
     void onWatchdogTimeout();
     void setCanHealthy(bool v);
@@ -387,14 +395,19 @@ private:
     // Starts true: a dashboard that has heard no speed yet is not moving.
     bool m_vehicleStopped = true;
 
-    qreal m_netCurrent = 0.0;
-    qreal m_packTemp = 0.0;
-    qreal m_packTempMin = 0.0;
-    qreal m_cellVoltageMax = 0.0;
-    qreal m_cellVoltageMin = 0.0;
-    qreal m_packDeltaV = 0.0;
+    // Unknown until the BMS frame carrying each one arrives, not 0.0. bmsValid
+    // goes true on any BMS frame, and 0x100-0x102 arrive about a second apart,
+    // so a 0.0 here showed as a green "0°C" PACK -- and, once the ESS limits
+    // are set, would compare as a 0 V cell and raise a false under-voltage
+    // critical at every start. NaN compares false against every limit.
+    qreal m_netCurrent = kUnknown;
+    qreal m_packTemp = kUnknown;
+    qreal m_packTempMin = kUnknown;
+    qreal m_cellVoltageMax = kUnknown;
+    qreal m_cellVoltageMin = kUnknown;
+    qreal m_packDeltaV = kUnknown;
     int m_essFlags = 0;
-    qreal m_stateOfCharge = 0.0;
+    qreal m_stateOfCharge = kUnknown;
     bool m_bmsFault = false;
     bool m_bmsValid = false;
 
@@ -406,6 +419,7 @@ private:
     DeviceStatus m_vcuStatus = DeviceStatus::Unknown;
     DeviceStatus m_gpsStatus = DeviceStatus::Unknown;
     DeviceStatus m_telemetryStatus = DeviceStatus::Unknown;
+    DeviceStatus m_bmsStatus = DeviceStatus::Unknown;
     bool m_vcuAlive = false;
     bool m_vcuEverHeard = false;
     bool m_gpsEverHeard = false;

@@ -55,7 +55,14 @@ bool SocketCanReader::open(const QString &interfaceName)
 {
     close();
 
-    m_fd = ::socket(PF_CAN, SOCK_RAW, CAN_RAW);
+    // NON-BLOCKING, and it has to be. onReadyRead() drains the socket in a loop
+    // and relies on read() failing with EAGAIN to know the queue is empty. On a
+    // blocking socket that read never fails -- it waits for the next frame --
+    // and the VCU's drive command alone arrives every 10 ms, so the loop would
+    // never hand control back to the Qt event loop: the screen would freeze on
+    // the first frame and no watchdog would ever fire. It was blocking until
+    // 10 Dec 2026, unnoticed because Windows and --simulate never run this code.
+    m_fd = ::socket(PF_CAN, SOCK_RAW | SOCK_NONBLOCK | SOCK_CLOEXEC, CAN_RAW);
     if (m_fd < 0) {
         m_lastError = QStringLiteral("socket(PF_CAN) failed: %1").arg(QString::fromLocal8Bit(strerror(errno)));
         return false;
@@ -133,8 +140,9 @@ bool SocketCanReader::open(const QString &interfaceName)
 
 void SocketCanReader::onReadyRead()
 {
-    // The notifier only fires when data is already buffered, so this read
-    // cannot block. Drain in a loop: several frames may have arrived together.
+    // Drain in a loop: several frames may have arrived together. The socket is
+    // non-blocking (see open()), so once the queue is empty read() fails with
+    // EAGAIN and control returns to the event loop.
     for (;;) {
         struct can_frame frame;
         const ssize_t n = ::read(m_fd, &frame, sizeof(frame));
@@ -142,9 +150,17 @@ void SocketCanReader::onReadyRead()
         if (n < 0) {
             if (errno == EINTR)
                 continue;
-            // EAGAIN/EWOULDBLOCK simply means the buffer is drained.
+            // EAGAIN/EWOULDBLOCK means the queue is drained: the normal exit.
+            // Anything else (ENETDOWN when the interface goes down, for one) is
+            // worth a line in the log during bring-up, once per change rather
+            // than once per notification. The footer dots show the effect.
+            if (errno != EAGAIN && errno != EWOULDBLOCK && errno != m_lastReadErrno) {
+                m_lastReadErrno = errno;
+                qWarning("CAN read error: %s", strerror(errno));
+            }
             break;
         }
+        m_lastReadErrno = 0;
 
         if (n != static_cast<ssize_t>(sizeof(frame)))
             continue;

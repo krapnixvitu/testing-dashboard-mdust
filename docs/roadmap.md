@@ -48,7 +48,10 @@ procedure and open questions: **`docs/hardware/mvp-week48-plan.md`**.
 - ✅ WaveSculptor22, Lithium Balance BMS and VCU decoding, each a pure function with no
   Qt or socket dependency, so all three are unit-tested on Windows.
 - ✅ `SocketCanReader` reads real CAN on Linux; `VehicleSimulator` drives a mock cycle
-  everywhere. Only `SocketCanReader` is `#ifdef Q_OS_LINUX`.
+  everywhere. Only `SocketCanReader` is `#ifdef Q_OS_LINUX`. **Not yet run on the Pi.**
+  Until 10 Dec its socket was blocking, so the first frame would have frozen the screen
+  for good; now non-blocking. On Linux a CAN interface that will not open is retried
+  every 2 s and never replaced by the simulator (D30).
 - ✅ Values with no hardware behind them read as unknown (`--`, grey dots, dimmed gear),
   never as plausible defaults.
 

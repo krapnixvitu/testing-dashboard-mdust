@@ -71,8 +71,12 @@ cmake --build build
 | `--kiosk` | Borderless fullscreen for the in-car display, mouse cursor hidden. `Esc` quits, wired only in this mode. Independent of the other flags. |
 | `--panel <5in\|7in>` | Size the window to 800x480 or 1024x600 and lock it there. `--kiosk` overrides it, since fullscreen takes the panel's own size. |
 
-With no flags on Linux the app tries real CAN and falls back to the simulator if
-the interface cannot be opened. On Windows it prints
+With no flags on Linux the app listens on `can0` (`Listening on can0.`). If the interface
+cannot be opened it does **not** fall back to the simulator: it logs
+`Could not open can0 (...). Showing no data and retrying every 2 s.`, shows a dead bus
+(red CAN dot, every reading `--`) and keeps retrying, logging again only when the reason
+changes (D30). The socket is non-blocking, which the read loop depends on: it drains
+until `read()` reports the queue empty. On Windows it prints
 `SocketCAN unavailable on this platform; using simulator.` and continues.
 
 ### Tests
@@ -177,11 +181,13 @@ the VCU sends it a drive command (`0x501`) every 10 ms whether it is alive or no
 | `motorValid`, `motorStatus` | 1 s | frames from `0x400`-`0x41F` only | `motorValid` false, status Fault; the race screen blanks the motor-controller values |
 | `vcuStatus` | 1 s | frames the VCU itself sends (`0x600`, `0x603`-`0x605`) | Fault; gear, pedal and one-pedal state cleared to unknown |
 | `gpsStatus` | 3 s | `0x708`-`0x70F` | Fault |
-| `bmsValid` | 3 s | BMS frames | false |
+| `bmsValid`, `bmsStatus` | 3 s | BMS frames, decoded or not | `bmsValid` false, status Fault, readings cleared to NaN |
 
 A device never heard reports `Unknown` (grey); one heard and then lost reports `Fault`
 (red). The BMS window is longer because it broadcasts every 900-1100 ms, GPS's because
-its rate is not yet known. In simulator mode the motor, VCU and GPS watchdogs are
+its rate is not yet known. The BMS readings start as NaN and each one becomes known only
+with the frame that carries it, since any BMS frame proves the BMS alive but the three
+decoded ones arrive about a second apart (D32). In simulator mode the motor, VCU and GPS watchdogs are
 stopped and the simulator stands in for the motor controller and the VCU; GPS and
 telemetry stay `Unknown`.
 
@@ -214,10 +220,12 @@ than a bool so an amber state can be added without reshaping the data model.
 - `vcuRefusedRequest` / `vcuRefusalReason` — the latest refused driver request, held
   `kRefusalHoldMs` (2 s) past the last frame carrying it. On VCU silence the error,
   warning and refusal codes all clear to 0, so no alert outlives its source.
+- `bmsStatus` — liveness only; `bmsFault`, when it has a source, also reds the dot in QML.
 - `gpsStatus` — liveness only; nothing is decoded from the GPS frames.
 - `telemetryStatus` — no source; always `Unknown`.
 
-`canHealthy` and `bmsValid`/`bmsFault` predate the enum and are left alone.
+`canHealthy` and `bmsValid`/`bmsFault` predate the enum and are left alone; `bmsValid`
+still gates the BMS readings, `bmsStatus` drives the dot.
 
 ### Resolution independence
 
@@ -333,7 +341,7 @@ No blinker or hazard message is decoded yet, so on a live bus neither ever light
 - MOTOR and PACK temperature rows only, in the **top half** of the card
 - Keeps `_blockH` at a quarter of the card rather than dividing by the row count, so the
   rows stay their original size and the bottom half is held open for a planned addition
-- Gates the PACK row behind `bmsValid`, and the MOTOR row behind `motorValid` and a
+- Gates the PACK row behind `bmsValid` and the MOTOR row behind `motorValid`, each with a
   finite reading
 
 ### `qml/TempReadout.qml`

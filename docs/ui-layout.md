@@ -305,7 +305,9 @@ is moving, or in any gear other than Neutral.
 Rows with no live source show `--` with a grey dot instead of a colour, so a missing
 sensor can never be mistaken for a healthy reading. The PACK rows enter that state
 whenever the BMS goes quiet for 3 s, the MOTOR row whenever the motor controller is
-silent for 1 s.
+silent for 1 s. PACK also shows `--` in the second or so after the BMS is first heard,
+until its temperature frame arrives: the BMS's frames come about a second apart, and
+the reading is unknown until then, not 0 (D32).
 
 PACK temperature is the **hottest** cell (`CELL_T_MAX_VAL`), the safety-relevant one. The
 coldest cell is also decoded as `packTempMin` and feeds the ESS under-temperature warning,
@@ -329,7 +331,7 @@ interpretation is asked for at speed.
 | Dot | Device | Green when | Red when |
 | :--- | :--- | :--- | :--- |
 | **CAN** | The bus itself | Any frame in the last 500 ms | Nothing for 500 ms, or never |
-| **BMS** | Lithium Balance pack | BMS frames within 3 s | `bmsFault` (no source yet) |
+| **BMS** | Lithium Balance pack | BMS frames within 3 s | Heard, then silent for 3 s; or `bmsFault` (no source yet) |
 | **MOTOR** | WaveSculptor controller | A frame from its **own** range (`0x400`–`0x41F`) in the last 1 s | Heard, then silent for 1 s |
 | **VCU** | Vehicle control unit | Its own status frames (`0x600`, `0x603`–`0x605`) in the last 1 s, no fault, **ready to drive** | A latched fault (`VCUError.error_code`), the FAULT state, or heard then silent for 1 s. **Amber** while it holds the car — see below |
 | **GPS** | Logger's GPS (`0x708`–`0x70A`) | A frame within 3 s — liveness only, **not** whether it has a fix | Heard, then silent for 3 s |
@@ -398,7 +400,8 @@ It **flashes for about 5 seconds, then holds steady at full colour**. A warning 
 persist for minutes -- motor temperature over 70 °C through a long climb -- and a border
 strobing that whole time becomes noise the driver stops seeing. The flash re-arms when the
 alert *identity* changes (a new fault, or a warning escalating to critical), not when a
-value merely moves within one condition.
+value merely moves within one condition: `MOTOR 75°C` becoming `MOTOR 76°C` is the same
+warning, and does not restart the flash (D31).
 
 ### The banner (bottom, over the footer)
 
@@ -462,6 +465,11 @@ already losing drive, and the critical never showed. When the VCU is talking it 
 "+1", and still fires if the VCU is silent. Both numbers live in `RaceDashboard.qml`
 (`_driveCutoutC`, `_tempWarnC`) and change together with the VCU's `kMaxTemperatureC`.
 Whether 80 °C is the right limit is an open question for the VCU owner.
+
+Each line has **2 °C of hysteresis** (D31): the warning comes on above 70 °C and goes off
+below 68 °C, the critical comes on above 80 °C and drops back to the warning below 78 °C.
+Without it a reading sitting on a line, with ordinary sensor noise, flickered the banner
+about once a second. The MOTOR dot uses the plain thresholds.
 
 A VCU fault means it commands **zero current**: the car has no propulsion until a reset
 at standstill. The cause line names the most specific bit set, in this order:

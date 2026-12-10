@@ -30,7 +30,8 @@
 - Build: `cmake -B build -G "MinGW Makefiles"` then `cmake --build build`. Qt 6.10.1 is at `Z:/Qt/6.10.1/mingw_64` and already on `PATH`.
 - Tests: `cmake -B build -DBUILD_TESTING=ON` then `ctest --test-dir build`. Four suites: `decoder`, `vehicledata`, `bmsdecoder`, `vcudecoder`.
 - Flags: `--can-interface <name>` (default `can0`), `--simulate` to force the simulator, `--kiosk` for borderless fullscreen with the cursor hidden (in-car display; `Esc` quits, only wired up in this mode), `--panel 5in|7in` to lock the window to a candidate display's exact geometry.
-- Windows has no SocketCAN, so it always falls back to the simulator.
+- Windows has no SocketCAN, so it always falls back to the simulator. **On Linux it never
+  does**: a CAN interface that will not open shows a dead bus and is retried every 2 s (D30).
 - Alerts never cover speed, gear or the indicators while moving. The old top banner
   covered the blinkers and hazard triangle completely; the full-screen critical overlay
   covered everything. `vehicleStopped` (C++, 5/6 km/h hysteresis) gates the takeover.

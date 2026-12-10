@@ -78,13 +78,51 @@ Item {
     readonly property real _driveCutoutC: 80.0
     readonly property real _tempWarnC: _driveCutoutC - 10.0
 
+    // HYSTERESIS. A line is crossed going up at the threshold, but only
+    // un-crossed once the reading is this far back below it. Without it a
+    // temperature sitting on 70.0 (sensor noise, ~1 Hz frames) slid the amber
+    // banner in and out every second, and one on 80.0 flipped it between amber
+    // and red (decision D31). The latches below are the only place the
+    // temperature alerts read the thresholds.
+    readonly property real _tempHysteresisC: 2.0
+
+    property bool _motorOverWarn: false
+    property bool _motorOverCutout: false
+    property bool _heatsinkOverWarn: false
+    property bool _heatsinkOverCutout: false
+
+    // Above `threshold`, remembering `wasAbove`. Unknown (NaN) is never above.
+    function _aboveWithHysteresis(value, threshold, wasAbove) {
+        if (!isFinite(value))
+            return false;
+        return wasAbove ? value > threshold - _tempHysteresisC : value > threshold;
+    }
+
+    function _updateTemperatureLatches() {
+        if (!backend)
+            return;
+        _motorOverWarn      = _aboveWithHysteresis(backend.motorTemp, _tempWarnC, _motorOverWarn);
+        _motorOverCutout    = _aboveWithHysteresis(backend.motorTemp, _driveCutoutC, _motorOverCutout);
+        _heatsinkOverWarn   = _aboveWithHysteresis(backend.heatsinkTemp, _tempWarnC, _heatsinkOverWarn);
+        _heatsinkOverCutout = _aboveWithHysteresis(backend.heatsinkTemp, _driveCutoutC, _heatsinkOverCutout);
+    }
+
+    Connections {
+        target: backend
+        function onMotorTempChanged()    { root._updateTemperatureLatches(); }
+        function onHeatsinkTempChanged() { root._updateTemperatureLatches(); }
+    }
+    // Main.qml hands the backend over after this item is built, so the first
+    // evaluation happens here rather than in Component.onCompleted.
+    onBackendChanged: _updateTemperatureLatches()
+
     // Critical conditions (any of these triggers Layer 1 overlay)
     readonly property bool _criticalHwOverCurrent:   _mcLive && (backend.errorFlags & 0x01) !== 0
     readonly property bool _criticalSwOverCurrent:   _mcLive && (backend.errorFlags & 0x02) !== 0
     readonly property bool _criticalBusOverVoltage:  _mcLive && (backend.errorFlags & 0x04) !== 0
     readonly property bool _criticalDesatFault:      _mcLive && (backend.errorFlags & 0x80) !== 0
-    readonly property bool _criticalMotorOverheat:   _mcLive && backend.motorTemp > _driveCutoutC
-    readonly property bool _criticalHeatsinkOverheat: _mcLive && backend.heatsinkTemp > _driveCutoutC
+    readonly property bool _criticalMotorOverheat:   _mcLive && _motorOverCutout
+    readonly property bool _criticalHeatsinkOverheat: _mcLive && _heatsinkOverCutout
 
     // The VCU has latched a fault and is commanding zero current: the car has
     // no propulsion until a reset at standstill. Bits are vcu::FaultBit in
@@ -162,10 +200,8 @@ Item {
     }
 
     // Warning conditions (Layer 2 banner)
-    readonly property bool _warnMotorTemp:    _mcLive && backend.motorTemp > _tempWarnC
-                                              && backend.motorTemp <= _driveCutoutC
-    readonly property bool _warnHeatsinkTemp: _mcLive && backend.heatsinkTemp > _tempWarnC
-                                              && backend.heatsinkTemp <= _driveCutoutC
+    readonly property bool _warnMotorTemp:    _mcLive && _motorOverWarn && !_motorOverCutout
+    readonly property bool _warnHeatsinkTemp: _mcLive && _heatsinkOverWarn && !_heatsinkOverCutout
     readonly property bool _warnMotorOverSpeed: _mcLive && (backend.errorFlags & 0x100) !== 0
     readonly property bool _warn15vUvlo:        _mcLive && (backend.errorFlags & 0x40) !== 0
     readonly property bool _warnBadHall:        _mcLive && (backend.errorFlags & 0x08) !== 0
@@ -225,7 +261,7 @@ Item {
         if (_warnCellOverTemp)     return { cause: "PACK HOT",               action: "REDUCE POWER" };
         if (_warnCellUnderTemp)    return { cause: "PACK COLD",              action: "EXPECT LOW POWER" };
         if (_warnMotorTemp)        return { cause: "MOTOR " + Math.round(backend.motorTemp) + "\u00B0C",
-                                            action: "REDUCE POWER" };
+                                            action: "REDUCE POWER", key: "MOTOR HOT" };
         if (_warnHeatsinkTemp)     return { cause: "HEATSINK HOT",           action: "REDUCE POWER" };
         if (_warnLowVoltage)       return { cause: "LOW BUS VOLTAGE",        action: "REDUCE POWER" };
         if (_warnMotorOverSpeed)   return { cause: "MOTOR OVER SPEED",       action: "REDUCE SPEED" };
@@ -342,11 +378,21 @@ Item {
     // merely moves within one condition, which would otherwise restart the
     // strobe every time the motor temperature ticked over a degree.
     //
+    // So it is built from an entry's `key`, never from text that carries a live
+    // number: the motor-temperature warning's cause reads "MOTOR 75°C", and
+    // keying on that re-armed the 5 s flash on every degree. An entry with no
+    // number in its text needs no `key`; its cause is its identity.
+    readonly property string _alertIdentity: {
+        if (_criticalActive) return _critical ? (_critical.key || _critical.cause) : "TEST CRITICAL";
+        if (_warningActive)  return _warning ? (_warning.key || _warning.cause) : "TEST WARNING";
+        return "";
+    }
+
     // Deliberately not underscore-prefixed like its neighbours: it needs an
     // onAlertKeyChanged handler, and handler names for underscore-led property
     // names are awkward enough to be worth avoiding here.
     readonly property string alertKey: _alertActive
-                                       ? (_alertSeverity + "|" + _alertCause)
+                                       ? (_alertSeverity + "|" + _alertIdentity)
                                        : ""
 
     // Flash to attract, then hold steady to inform. A warning can persist for
@@ -671,11 +717,14 @@ Item {
                     height: root.px(14)
                     radius: width / 2
                     anchors.verticalCenter: parent.verticalCenter
-                    // Grey when no BMS is connected: a green dot would read as
-                    // "pack healthy" when nothing is actually being measured.
+                    // Same rule as MOTOR and VCU: grey before the BMS is first
+                    // heard (a green dot would read as "pack healthy" when
+                    // nothing is being measured), green while it reports, red
+                    // once heard and then lost. Its own fault flag, when it has
+                    // a source, also turns it red.
                     color: {
-                        if (!backend.bmsValid) return "#6B7280";
-                        return backend.bmsFault ? "#FF1744" : root._accentGreen;
+                        if (backend.bmsValid && backend.bmsFault) return "#FF1744";
+                        return root._deviceColor(backend.bmsStatus);
                     }
                     Behavior on color { ColorAnimation { duration: 300 } }
                 }
