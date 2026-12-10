@@ -32,7 +32,8 @@ procedure and open questions: **`docs/hardware/mvp-week48-plan.md`**.
 - ☐ 3D-printed frame for the 7″ panel, and one case holding the Pi and CAN HAT
 - ☐ Bench rig: 12 V → buck → Pi, Riverdi 7″ on 12 V, Waveshare CAN HAT up (plan §4)
 - ☐ Debug dashboard rebuilt, keeping speed, indicators, hazard and ESS warnings visible
-- ☐ Kiosk autostart at boot (pulled forward from Stage 5)
+- ☐ Kiosk autostart at boot (pulled forward from Stage 5). Scripts and plan written
+  (`deploy/pi/`, `hardware/in-car-boot.md`), not yet run on the Pi
 - ✅ Remove lap mode (3 Dec)
 - ✅ Race screen ready for the real bus (3 Dec): the kernel filter admits the VCU and GPS
   ranges and short frames; gear, pedal and VCU health decoded from the VCU; each footer
@@ -65,7 +66,8 @@ Staged per `docs/hardware/pi-setup.md`:
 - Stage 4 — full two-node physical bus
 - **Stage 5 (planned) — in-car hardening.** Read-only root filesystem (overlayfs),
   kiosk autostart at boot, boot-to-display time measured, a 9-hour soak test, and a
-  thermal check inside the real enclosure. Why each one matters is in the compliance
+  thermal check inside the real enclosure. Plan and bench tests:
+  `docs/hardware/in-car-boot.md`; scripts in `deploy/pi/`. Why each one matters is in the compliance
   list below.
 
 Stages 1 and 2 need no CAN hardware. Work through them first so any fault in Stage 3 is

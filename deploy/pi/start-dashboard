@@ -1,0 +1,64 @@
+#!/bin/sh
+# Launch SolarDashboard on the in-car display. Run by solar-dashboard.service.
+set -eu
+
+BIN="${DASHBOARD_BIN:-/opt/solar-dashboard/SolarDashboard}"
+WAIT="${CAN_WAIT_SECONDS:-30}"
+
+if [ ! -x "$BIN" ]; then
+    echo "No dashboard at $BIN. Run deploy/pi/install-dashboard.sh." >&2
+    exit 1
+fi
+
+# --- Wait for the CAN interface ------------------------------------------------
+# SolarDashboard falls back to its simulator when it cannot open can0, which in the
+# car would put plausible fake speed and power on the driver's screen. So unless
+# this run is a deliberate simulation, refuse to start without can0: a blank screen
+# and a log line are honest, fake numbers are not. systemd restarts this script, so
+# a HAT that shows up late is still picked up.
+case " $DASHBOARD_ARGS " in
+    *" --simulate "*) ;;
+    *)
+        i=0
+        while [ ! -e /sys/class/net/can0 ]; do
+            if [ "$i" -ge "$WAIT" ]; then
+                echo "can0 did not appear in ${WAIT}s: is the CAN HAT wired and the" \
+                     "mcp2515 overlay in config.txt? Not starting (would show simulated data)." >&2
+                exit 1
+            fi
+            sleep 1
+            i=$((i + 1))
+        done
+        # Give solar-can.service a moment to set the bitrate. If it is still down,
+        # start anyway: the dashboard opens a down interface fine and shows `--`
+        # with a red CAN dot, which is the truth.
+        i=0
+        while [ "$i" -lt 5 ] && ! ip link show can0 | grep -q '[<,]UP[,>]'; do
+            sleep 1
+            i=$((i + 1))
+        done
+        ;;
+esac
+
+# --- Qt on the bare display (no desktop) --------------------------------------
+export QT_QPA_PLATFORM=eglfs
+export QT_QPA_EGLFS_INTEGRATION=eglfs_kms
+export QT_QPA_EGLFS_HIDECURSOR=1
+export QT_QPA_EGLFS_ALWAYS_SET_MODE=1
+# On a Pi 4 there are two DRM devices: the 3D engine (no outputs) and the display
+# controller (the one with the HDMI connectors). Their card numbers can change
+# between kernels, so find the one with HDMI on every start and point Qt at it.
+for conn in /sys/class/drm/card*-HDMI-A-1; do
+    [ -e "$conn" ] || continue
+    card="${conn##*/}"
+    card="${card%%-*}"
+    cat > "$XDG_RUNTIME_DIR/kms.json" <<JSON
+{ "device": "/dev/dri/$card", "hwcursor": false }
+JSON
+    export QT_QPA_EGLFS_KMS_CONFIG="$XDG_RUNTIME_DIR/kms.json"
+    break
+done
+
+# Word-split DASHBOARD_ARGS on purpose: it is a list of flags.
+# shellcheck disable=SC2086
+exec "$BIN" $DASHBOARD_ARGS

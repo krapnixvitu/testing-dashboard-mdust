@@ -1,0 +1,32 @@
+# /etc/systemd/system/solar-dashboard.service
+# The in-car dashboard: starts at boot with no desktop, draws straight on the
+# display through Qt's EGLFS backend, and is restarted within a second if it ever
+# exits or crashes.
+[Unit]
+Description=MDU Solar race dashboard
+After=solar-can.service
+Wants=solar-can.service
+# tty1 is the dashboard's. No login prompt is ever drawn there.
+Conflicts=getty@tty1.service
+After=getty@tty1.service
+# Never give up restarting: a dashboard that stops after five crashes is worse
+# than one that keeps trying.
+StartLimitIntervalSec=0
+
+[Service]
+User=dashboard
+Group=dashboard
+SupplementaryGroups=video render input tty
+EnvironmentFile=/etc/solar-dashboard/dashboard.env
+RuntimeDirectory=solar-dashboard
+RuntimeDirectoryMode=0700
+Environment=XDG_RUNTIME_DIR=/run/solar-dashboard
+ExecStart=/usr/local/lib/solar-dashboard/start-dashboard
+Restart=always
+RestartSec=1
+# Qt writes its log to stderr; it ends up in the (RAM-only) journal.
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

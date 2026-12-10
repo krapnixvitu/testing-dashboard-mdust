@@ -1,0 +1,17 @@
+# /etc/systemd/system/solar-can.service
+# Brings can0 up (bitrate, listen-only, bus-off recovery) as soon as the kernel
+# has created it, which is when the mcp2515 overlay has found the chip on SPI.
+[Unit]
+Description=Bring up can0 for the dashboard
+BindsTo=sys-subsystem-net-devices-can0.device
+After=sys-subsystem-net-devices-can0.device
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+EnvironmentFile=/etc/solar-dashboard/dashboard.env
+ExecStart=/usr/local/lib/solar-dashboard/can-up can0
+ExecStop=/usr/sbin/ip link set can0 down
+
+[Install]
+WantedBy=sys-subsystem-net-devices-can0.device

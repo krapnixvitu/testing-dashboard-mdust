@@ -1,0 +1,23 @@
+#!/bin/sh
+# Bring a CAN interface up for the dashboard.
+#   can-up <interface>
+# Settings come from /etc/solar-dashboard/dashboard.env (CAN_BITRATE,
+# CAN_LISTEN_ONLY), passed in by solar-can.service.
+set -eu
+
+IFACE="${1:-can0}"
+BITRATE="${CAN_BITRATE:-500000}"
+LISTEN_ONLY="${CAN_LISTEN_ONLY:-on}"
+
+case "$LISTEN_ONLY" in
+    on|off) ;;
+    *) echo "CAN_LISTEN_ONLY must be on or off, not '$LISTEN_ONLY'" >&2; exit 1 ;;
+esac
+
+ip link set "$IFACE" down 2>/dev/null || true
+# restart-ms: after a bus-off (for example a cable pulled and pushed back in on a
+# bench) the controller recovers by itself after 100 ms instead of staying dead
+# until the next reboot.
+ip link set "$IFACE" type can bitrate "$BITRATE" restart-ms 100 listen-only "$LISTEN_ONLY"
+ip link set "$IFACE" up
+echo "$IFACE up: ${BITRATE} bit/s, listen-only $LISTEN_ONLY"

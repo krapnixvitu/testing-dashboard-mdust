@@ -239,6 +239,7 @@ Known issues live in `docs/roadmap.md`. Do not restate them here; they will drif
 | `docs/concepts.md` | CAN filters/masks and byte order, from scratch |
 | `docs/hardware/mvp-week48-plan.md` | Week 48 MVP: wiring, screen choice, CAN board test, shopping list, open questions |
 | `docs/hardware/pi-setup.md` | Staged Raspberry Pi and CAN bring-up |
+| `docs/hardware/in-car-boot.md` | Stage 5: boot straight into the dashboard, hide the OS, restart on crash, read-only SD card. Scripts in `deploy/pi/` |
 | `docs/hardware/display-hardware.md` | The two candidate Riverdi panels, and what each costs in layout work |
 | `docs/hardware/wiring.md` | In-car installation: requirements, hardware/software interface contract, open decisions |
 | `docs/reference/BWSC2027_Regulations_Reference.md` | The BWSC 2027 rules that touch the dashboard, with page numbers |

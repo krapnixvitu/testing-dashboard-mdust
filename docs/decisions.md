@@ -511,6 +511,8 @@ Move each one into an entry above once it is answered.
 | Connector family for power and the shell separation point | Dashboard team, electrical | 5 Mar 2027 |
 | Mount concept: position against the vision envelope, bracket, enclosure | Dashboard team, mechanics | Before Static Scrutineering, 16 Aug 2027 |
 | Whether 80 °C is the right `OVERHEAT` limit for motor, heat sink and DSP (the dashboard follows it, D28) | Ludwig (VCU owner), Juan | Before long drives in the heat |
+| In-car boot: no desktop (Qt EGLFS), read-only SD card, CAN listen-only, no hold-up hardware (`hardware/in-car-boot.md`) | Dashboard team | Before the Pi goes in the car |
+| SD card for the race: which industrial or high-endurance card (`hardware/in-car-boot.md` §7) | Dashboard team | Before the spares are imaged |
 | Blinker and hazard message: ID and layout ("indicator requested" is enough) | Lights owner | Static Scrutineering, 16 Aug 2027 (Reg. 2.25.1) |
 
 The competition questions come from `hardware/wiring.md` §5.

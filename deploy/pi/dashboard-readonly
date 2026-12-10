@@ -1,0 +1,40 @@
+#!/bin/bash
+# Turn the read-only SD card on or off.
+#   sudo dashboard-readonly on|off|status
+#
+# On: the root filesystem is mounted read-only with a RAM layer on top (overlayfs),
+# and the boot partition is read-only. Everything still works, but nothing is ever
+# written to the card, so cutting power at any moment cannot corrupt it. Anything
+# changed while it is on is gone after the next power-off.
+# Off: a normal, writable system, for installing a new dashboard or updating.
+# Both take effect at the next reboot.
+set -euo pipefail
+
+status() {
+    local now=writable
+    [ "$(findmnt -n -o FSTYPE /)" = overlay ] && now="read-only (overlay)"
+    echo "Root filesystem now: $now"
+    echo "Boot partition now:  $(findmnt -n -o OPTIONS /boot/firmware | cut -d, -f1)"
+}
+
+need_root() { [ "$(id -u)" -eq 0 ] || { echo "Run with sudo." >&2; exit 1; }; }
+
+has_fn() { grep -q "^$1()" "$(command -v raspi-config)"; }
+
+case "${1:-status}" in
+    on)
+        need_root
+        raspi-config nonint do_overlayfs 0
+        if has_fn enable_bootro; then raspi-config nonint enable_bootro; fi
+        echo "Read-only on at the next boot. Reboot now: sudo reboot"
+        ;;
+    off)
+        need_root
+        raspi-config nonint do_overlayfs 1
+        if has_fn disable_bootro; then raspi-config nonint disable_bootro; fi
+        echo "Writable at the next boot. Reboot now: sudo reboot"
+        echo "Remember to turn it back on before the car drives."
+        ;;
+    status) status ;;
+    *) echo "Usage: dashboard-readonly on|off|status" >&2; exit 2 ;;
+esac

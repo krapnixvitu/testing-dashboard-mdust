@@ -57,7 +57,7 @@ matching software change in the same go.
 | Display | HDMI via the Pi's **micro**-HDMI port | — | |
 | Case fans | Joy-it aluminium case, two fans on **5 V pin 4 and GND pin 6** | — | Keep the CAN board on a different GND pin. MVP wiring: `mvp-week48-plan.md` §2 |
 | Panel resolution | 800×480 (5″) or 1024×600 (7″) | `--panel 5in\|7in`; UI scales from an 800×480 reference | Panel not yet chosen |
-| Power loss | Abrupt, every safe-state event | Read-only root filesystem — **planned**, roadmap Stage 5 | Not yet done |
+| Power loss | Abrupt, every safe-state event | Read-only root filesystem — `deploy/pi/`, `in-car-boot.md` §6 | Written, not yet run on the Pi |
 
 Facts above come from `docs/hardware/pi-setup.md` (Stage 3) and `src/SocketCanReader.cpp`.
 
