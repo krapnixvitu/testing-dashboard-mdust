@@ -38,9 +38,16 @@ LIB=/usr/local/lib/solar-dashboard
 
 step() { printf '\n== %s\n' "$*"; }
 
+# The boot partition is kept read-only (dashboard-readonly). Open it for this run.
+if findmnt -n -o OPTIONS "$BOOT" | grep -qE '(^|,)ro(,|$)'; then
+    mount -o remount,rw "$BOOT"
+fi
+
 step "Packages"
-# qt6-qpa-plugins holds the EGLFS backend that draws without a desktop.
-apt-get install -y --no-install-recommends qt6-qpa-plugins can-utils
+# qt6-qpa-plugins: the EGLFS backend that draws without a desktop.
+# overlayroot: the read-only card. Installed now, while there is network, because
+# `dashboard-readonly on` needs it and the car has no internet.
+apt-get install -y --no-install-recommends qt6-qpa-plugins can-utils overlayroot
 
 step "User 'dashboard' (runs the app; cannot log in)"
 if ! id dashboard >/dev/null 2>&1; then
@@ -79,6 +86,12 @@ disable_splash=1
 boot_delay=0
 # SPI for the CAN HAT's MCP2515.
 dtparam=spi=on
+# Skip probing for cameras and ribbon-cable (DSI) displays; ours is HDMI. Saves
+# boot time. Later lines win, so these override the defaults further up.
+camera_auto_detect=0
+display_auto_detect=0
+# Bluetooth is not used; not starting it saves boot time.
+dtoverlay=disable-bt
 $MARK_END
 CFG
 if ! grep -q '^dtoverlay=mcp2515' "$CONFIG"; then
@@ -94,14 +107,17 @@ cp -n "$CMDLINE" "$CMDLINE.before-dashboard" || true
 line="$(head -n1 "$CMDLINE")"
 # Kernel messages go to tty3, which is never shown, instead of the panel.
 line="$(echo "$line" | sed -E 's/(^| )console=tty1( |$)/\1console=tty3\2/')"
-# No boot splash: without 'splash' Plymouth draws nothing.
+# No boot splash. Plymouth is switched off completely (plymouth.enable=0), not just
+# hidden: it would otherwise hold the display while the dashboard tries to take it.
 line="$(echo "$line" | sed -E 's/(^| )splash( |$)/ /g')"
 # Drop our own earlier tokens, then add them again with current values.
-line="$(echo "$line" | sed -E 's/(^| )(quiet|loglevel=[0-9]+|logo\.nologo|vt\.global_cursor_default=[0-9]+|consoleblank=[0-9]+|systemd\.show_status=[a-z]+|rd\.udev\.log_level=[0-9]+|video=HDMI-A-1:[^ ]+)//g')"
+line="$(echo "$line" | sed -E 's/(^| )(quiet|loglevel=[0-9]+|logo\.nologo|vt\.global_cursor_default=[0-9]+|consoleblank=[0-9]+|systemd\.show_status=[a-z]+|rd\.udev\.log_level=[0-9]+|plymouth\.enable=[0-9]+|panic=[0-9]+|video=HDMI-A-1:[^ ]+)//g')"
 # video=...D forces the HDMI output on even if the panel powers up after the Pi
 # and the Pi saw no monitor at boot (both come up from the same 12 V together).
 line="$line quiet loglevel=3 logo.nologo vt.global_cursor_default=0 consoleblank=0"
-line="$line systemd.show_status=false rd.udev.log_level=3 video=HDMI-A-1:${MODE}@60D"
+line="$line systemd.show_status=false rd.udev.log_level=3 plymouth.enable=0"
+# panic=5: if the kernel ever crashes, reboot after 5 s instead of sitting there.
+line="$line panic=5 video=HDMI-A-1:${MODE}@60D"
 echo "$line" | tr -s ' ' | sed 's/^ //' > "$CMDLINE"
 echo "Now: $(cat "$CMDLINE")"
 
@@ -112,9 +128,16 @@ systemctl daemon-reload
 systemctl enable solar-dashboard.service solar-can.service
 
 step "Switch off what slows the boot or writes to the card"
+# None of these is on the dashboard's path, but they all compete with it for the CPU
+# and the card while it starts, and some write to the card. Wi-Fi, SSH and avahi
+# (solarpi.local) stay on, for the pits.
 for unit in NetworkManager-wait-online.service \
             apt-daily.timer apt-daily-upgrade.timer man-db.timer \
-            dphys-swapfile.service; do
+            unattended-upgrades.service \
+            dphys-swapfile.service \
+            bluetooth.service hciuart.service ModemManager.service \
+            cups.service cups-browsed.service triggerhappy.service \
+            rpi-eeprom-update.service e2scrub_reap.service; do
     if systemctl list-unit-files "$unit" >/dev/null 2>&1 \
        && systemctl list-unit-files "$unit" | grep -q "^$unit"; then
         systemctl disable --now "$unit" 2>/dev/null || true
@@ -127,11 +150,23 @@ if [ -d /etc/cloud ]; then
     echo "disabled cloud-init"
 fi
 
+step "Swap"
+# Swap on the card would write to it constantly. Swap in RAM (zram) is fine.
+if swapon --show=TYPE --noheadings | grep -qx file; then
+    echo "WARNING: a swap FILE is active (swapon --show). Turn it off before going read-only."
+else
+    echo "No swap file in use."
+fi
+
+step "Check"
+"$HERE/check-pi.sh" --setup || true
+
 step "Done"
 cat <<MSG
 Next:
   1. Install the dashboard:      ./deploy/pi/install-dashboard.sh
   2. Reboot and check it comes up on its own:  sudo reboot
   3. When it works, make the card read-only:   sudo dashboard-readonly on && sudo reboot
+  4. Check everything is as it should be:       ./deploy/pi/check-pi.sh
 SSH still works for maintenance (Wi-Fi is left on).
 MSG

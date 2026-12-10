@@ -18,6 +18,13 @@ ip link set "$IFACE" down 2>/dev/null || true
 # restart-ms: after a bus-off (for example a cable pulled and pushed back in on a
 # bench) the controller recovers by itself after 100 ms instead of staying dead
 # until the next reboot.
-ip link set "$IFACE" type can bitrate "$BITRATE" restart-ms 100 listen-only "$LISTEN_ONLY"
+if ! ip link set "$IFACE" type can bitrate "$BITRATE" restart-ms 100 listen-only "$LISTEN_ONLY"; then
+    # A driver that cannot do listen-only must not leave the driver without a
+    # screen: come up in normal mode and say so loudly. The dashboard still never
+    # transmits a frame; normal mode only adds the controller's ACK bits.
+    echo "WARNING: $IFACE refused listen-only $LISTEN_ONLY; bringing it up in normal mode" >&2
+    ip link set "$IFACE" type can bitrate "$BITRATE" restart-ms 100
+    LISTEN_ONLY="refused"
+fi
 ip link set "$IFACE" up
 echo "$IFACE up: ${BITRATE} bit/s, listen-only $LISTEN_ONLY"

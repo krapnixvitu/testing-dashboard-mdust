@@ -18,6 +18,8 @@ they do and why, and how to check each part on the bench before it goes in the c
 > **Status (10 Dec 2026): written, not yet run on the Pi.** The scripts pass a shell
 > syntax check and `shellcheck`, but nobody has booted a Pi with them yet. Do the first
 > run on the bench, with a keyboard and SSH to hand, following §9.
+> **`deploy/pi/check-pi.sh` checks every setting in this document on the Pi** and prints
+> `ok`, `WARN` or `FAIL` for each (§9a). Run it after any change and before every drive.
 
 ---
 
@@ -78,6 +80,7 @@ The pieces, all installed by `deploy/pi/setup-pi.sh`:
 | `/etc/systemd/system/solar-can.service` | `deploy/pi/systemd/` | Brings `can0` up at 500 kbit/s, **listen-only**, as soon as the HAT's chip is found |
 | `/usr/local/lib/solar-dashboard/can-up` | `deploy/pi/` | The `ip link` commands from `pi-setup.md` Stage 3, plus automatic bus-off recovery |
 | `/etc/solar-dashboard/dashboard.env` | `deploy/pi/conf/` | **The settings:** bitrate, listen-only, the app's flags. Edit here, not in the service |
+| `deploy/pi/check-pi.sh` | run from the repo | Checks every setting below and prints `ok` / `WARN` / `FAIL` (§9a) |
 | `/opt/solar-dashboard/SolarDashboard` | built by `install-dashboard.sh` | The binary the car runs. Kept apart from your `build/` folder, so a half-finished build is never what boots |
 
 **Listen-only** (`CAN_LISTEN_ONLY=on`): the CAN controller then never puts a single bit on
@@ -86,7 +89,7 @@ anyway, so this costs nothing and means a fault on our side cannot disturb the c
 It does need some other node to acknowledge frames, which the car always has. On a
 two-node bench where the Pi is the only receiver, set it to `off`.
 
-**The app's flags:** `--kiosk` only. `--panel` is not needed: on EGLFS the window is always
+**The app's flags:** `--kiosk --can-interface can0`. `can0` is also the default; it is written out so the flags say everything. `--panel` is not needed: on EGLFS the window is always
 the whole screen, and the UI scales itself to it (800×480 reference). For a demo with no
 CAN hardware, set `DASHBOARD_ARGS="--kiosk --simulate"`.
 
@@ -101,7 +104,7 @@ Everything a Pi normally puts on screen, and what hides it:
 | Rainbow square | First second of power | `disable_splash=1` in `config.txt` |
 | Raspberry Pi logos (one per CPU core) | Kernel start | `logo.nologo` in `cmdline.txt` |
 | Scrolling boot text | Kernel and systemd start | `console=tty3` (text goes to a screen nobody looks at), `quiet loglevel=3`, `systemd.show_status=false` |
-| Raspberry Pi splash picture (Plymouth) | During boot | `splash` removed from `cmdline.txt` |
+| Raspberry Pi splash picture (Plymouth) | During boot | `splash` removed and `plymouth.enable=0` in `cmdline.txt`. Switched off, not just hidden: Plymouth would otherwise hold the display while the dashboard tries to take it, and the dashboard would fail and retry until it let go |
 | Blinking text cursor | Before the app starts | `vt.global_cursor_default=0` |
 | Login prompt | After boot | `getty@tty1` disabled; the dashboard service owns that screen |
 | Desktop, taskbar, popups | After boot | Desktop not started (`multi-user.target`) |
@@ -128,7 +131,7 @@ copying them back, even from a Windows PC with the card in a reader.
 | Failure | What happens | How |
 | :-- | :-- | :-- |
 | Dashboard crashes or quits (`Esc` on a keyboard) | Back on screen in about 2 s | `Restart=always`, `RestartSec=1`, and no limit on how many times |
-| Whole Pi hangs (kernel, systemd) | Pi resets itself, dashboard back in a normal boot time | Hardware watchdog, `RuntimeWatchdogSec=15s` |
+| Whole Pi hangs (kernel, systemd) | Pi resets itself, dashboard back in a normal boot time | Hardware watchdog, `RuntimeWatchdogSec=10s`; `panic=5` for a kernel crash |
 | CAN bus-off (cable pulled and replugged) | Controller recovers after 100 ms on its own | `restart-ms 100` in `can-up` |
 | CAN HAT never found (jumper wire off, overlay wrong) | **Screen stays black;** the log says why | `start-dashboard` refuses to run without `can0` |
 | Pi under-voltage (buck sagging) | Pi throttles, may corrupt writes | Check `vcgencmd get_throttled` on the bench (§9); with a read-only card nothing is being written |
@@ -167,6 +170,18 @@ it. Programs can still write files; the writes go to RAM and simply disappear at
 power-off. The card underneath never changes, so there is nothing to corrupt. The boot
 partition is made read-only too.
 
+The boot partition matters on its own. It is a FAT partition, and Linux marks a FAT
+partition "in use" **on the card** every time it mounts it writable, then clears the mark
+at a clean shutdown. So a writable boot partition is written at every boot even if
+nothing else changes, and every power cut leaves it marked. `dashboard-readonly on` adds
+`ro` for `/boot/firmware` to `/etc/fstab`, and it stays read-only even when the root is
+made writable again for an update. The scripts that need to write there (`setup-pi.sh`,
+`dashboard-readonly`) open it themselves; for anything else, such as a kernel update with
+`apt full-upgrade`, run `sudo mount -o remount,rw /boot/firmware` first.
+
+`overlayroot`, the package behind the read-only mode, is installed by `setup-pi.sh` up
+front, so switching read-only on never needs internet (the car has none).
+
 ```bash
 sudo dashboard-readonly on      # takes effect at the next boot
 sudo reboot
@@ -183,12 +198,29 @@ What it costs:
   If we later want logs that survive a crash on the road, add a small separate writable
   partition or a USB stick for them only; not needed now.
 - **RAM use:** the RAM layer only holds what is written while running, a few MB. The
-  dashboard writes nothing.
+  dashboard writes nothing (no settings, no files: checked in the code, 10 Dec).
+- **The clock resets at every boot.** The Pi has no clock battery; it normally saves the
+  time at shutdown, which a read-only card cannot keep. Until it finds Wi-Fi, log times
+  are wrong. The dashboard shows no clock, so the driver never sees it.
 
 `setup-pi.sh` also turns off what writes to the card or slows the boot for no use in the
-car: the swap file, the daily `apt` and `man-db` timers, waiting for Wi-Fi at boot, and
-cloud-init (it only applies Raspberry Pi Imager's settings on the first boot). **Wi-Fi
-and SSH stay on**, for the pits.
+car: the swap file, the daily `apt` and `man-db` timers, automatic updates, waiting for
+Wi-Fi at boot, Bluetooth, the modem and printer services, the EEPROM update check, and
+cloud-init (it only applies Raspberry Pi Imager's settings on the first boot). **Wi-Fi,
+SSH and `solarpi.local` stay on**, for the pits.
+
+Settings that keep a power cut harmless, all checked by `check-pi.sh`:
+
+| Setting | Where | Why |
+| :-- | :-- | :-- |
+| Root read-only, RAM layer on top | `dashboard-readonly on` (overlayroot) | Nothing on the card can be half-written |
+| Boot partition read-only | `/etc/fstab` | Not even the FAT "in use" mark is written |
+| Journal in RAM | `journald.conf.d/50-solar-dashboard.conf` | Logs never write to the card |
+| No swap file | `dphys-swapfile` off | Swap would write to the card constantly |
+| No automatic updates | apt timers, `unattended-upgrades` off | An update half-done at a power cut is the classic way to brick a Pi |
+| Hardware watchdog, 10 s | `system.conf.d/50-solar-watchdog.conf` | A hung Pi resets itself |
+| `panic=5` | `cmdline.txt` | A kernel crash reboots instead of freezing |
+| Stable 5 V | EKM006 buck (D01) | Under-voltage is what corrupts writes; `check-pi.sh` reads `vcgencmd get_throttled` |
 
 **Hold-up hardware (supercapacitor or UPS HAT plus a shutdown signal): not now.** With a
 read-only card a clean shutdown protects nothing, so it would add parts, wiring and a
@@ -230,23 +262,68 @@ box keeps the card reachable with fingers (box brief, requirement 2).
 ## 8 Boot time
 
 After every safe state the Pi boots from cold, and the speed and indicators must be on
-screen before the car can move (`../regulatory-compliance.md` §3). So measure it.
+screen before the car can move (`../regulatory-compliance.md` §3).
 
-```bash
-systemd-analyze                                  # kernel + userspace time
-systemd-analyze critical-chain solar-dashboard.service
-```
+### Where the time goes
 
-And with a stopwatch, which is what counts: **from switching the 12 V on to the first
-dashboard frame.** Write the number here and in the Electrical System Specification. A
-Pi 4 with no desktop typically lands somewhere around 15 to 25 s; measure ours rather than
-trusting that. Then compare it with the car's own power-up: how long from leaving safe
-state until the car can actually drive (VCU start-up, contactors, motor controller
-ready). If the car can be ready sooner, raise it with the VCU owner.
+A Pi 4 boots in stages, and only some of them can be shortened:
 
-If it needs to be faster, in order of effort: the steps `setup-pi.sh` already takes;
-`sudo rpi-eeprom-config --edit` and set `BOOT_ORDER=0xf1` (SD card only, skip trying USB
-and network) and `BOOT_UART=0`; `systemd-analyze blame` to find anything else slow.
+| Stage | Stock Pi OS with desktop | With this PR | Can we cut it? |
+| :-- | :-- | :-- | :-- |
+| Bootloader in the Pi's EEPROM, then firmware (`start4.elf`) reading `config.txt` | 3–5 s | 2.5–4 s | A little: no camera/display probing, no Bluetooth (done); EEPROM settings below |
+| Linux kernel and initramfs | 2–4 s | 2–4 s | Hardly. The initramfs is needed for the read-only card and costs about 1 s |
+| systemd: drivers, file systems, services | 8–15 s | 3–5 s | Yes: the dashboard no longer waits for the desktop, and slow services are off |
+| Desktop, then the app started by hand or from autostart | 8–15 s | none | Gone |
+| Qt starts and draws the first frame | 1–3 s | 1–2 s | Already fast: the QML is compiled into the binary |
+| **Power to dashboard on screen** | **25–40 s** | **about 10–15 s** | |
+
+These are **estimates** from what a Pi 4 usually does, not measurements of ours. Measure
+before and after; the stopwatch number is the one that counts.
+
+The services left running (Wi-Fi, SSH) do not delay the dashboard: systemd starts them
+at the same time, and the dashboard waits only for the file systems and `can0`.
+
+### How to measure
+
+1. **Stopwatch:** from switching the 12 V on to the first dashboard frame. Do it five
+   times and write down the slowest.
+2. **`check-pi.sh`** prints "dashboard started N s after the kernel". Add 3–4 s of
+   firmware for the total.
+3. **Detail**, if something is slow:
+   ```bash
+   systemd-analyze                                      # firmware, kernel, userspace
+   systemd-analyze critical-chain solar-dashboard.service
+   systemd-analyze blame | head -20
+   systemd-analyze plot > boot.svg                      # open on the PC
+   ```
+
+Write the number here and in the Electrical System Specification. Then compare it with
+the car's own power-up: how long from leaving safe state until the car can actually drive
+(VCU start-up, contactors, motor controller ready). The dashboard must win that race. If
+the car can be ready sooner, raise it with the VCU owner.
+
+### Faster still, if it needs to be
+
+In order of effort:
+
+1. **EEPROM settings** (a few hundred ms to about 1 s). Stored in the Pi itself, not on
+   the card, so a spare Pi needs the same change:
+   ```bash
+   sudo rpi-eeprom-config --edit
+   # set or add:
+   BOOT_ORDER=0xf41     # SD first (the default; check nobody changed it)
+   DISABLE_HDMI=1       # no bootloader diagnostics picture on the panel
+   ```
+   `DISABLE_HDMI=1` also means that if the Pi ever cannot boot, it shows nothing instead
+   of its diagnostics screen. That is in line with "never show the OS", but debugging a
+   dead Pi then needs a different Pi or the setting undone.
+2. **`systemd-analyze blame`** and switch off anything slow that is still there.
+3. **A purpose-built Linux image** (Buildroot or Yocto: only the kernel, Qt and the
+   dashboard) boots a Pi 4 in roughly 5–7 s. That is weeks of work and a new thing to
+   maintain. Not worth it unless the car's own power-up is faster than about 15 s.
+
+What would *not* help: a faster SD card (boot reads only a few tens of MB) or
+overclocking (risky in the heat, small gain).
 
 ---
 
@@ -279,17 +356,55 @@ Do this with the Pi on the bench, keyboard attached and SSH working. Stages 1 to
    | Crash | `sudo pkill -9 SolarDashboard` over SSH | Back within about 2 s |
    | Panel late | Power the panel 10 s after the Pi | Picture appears when the panel wakes |
    | No HAT | Unplug the HAT's jumper block, reboot | Black screen, no fake numbers; `journalctl -u solar-dashboard` says why |
-   | Live CAN | Loop the `0x402` frame from `pi-setup.md` Stage 2 from a second node | 120 V shown, dots green |
+   | Live CAN | Loop the `0x402` frame from `pi-setup.md` Stage 2 from a second node. On a two-node bench set `CAN_LISTEN_ONLY=off` first: in listen-only nobody acknowledges the frames | 120 V shown, dots green |
+   | Settings | `./deploy/pi/check-pi.sh` | No `FAIL` (one `WARN` for "root filesystem WRITABLE" is expected until step 8) |
    | Power supply | `vcgencmd get_throttled` after 10 min running | `throttled=0x0` |
 
 8. **Make it read-only:** `sudo dashboard-readonly on && sudo reboot`, then
-   `dashboard-readonly status`.
+   `./deploy/pi/check-pi.sh`: no `FAIL` and no `WARN`.
 9. **Power-cut test:** cut the 12 V at random moments, **at least 50 times**, including
    during boot and a few seconds after the dashboard appears. Every boot must reach the
    dashboard. This is the test that matters most.
 10. **Soak test** (roadmap Stage 5): a full day running in the closed box, checking
     `vcgencmd measure_temp` and `vcgencmd get_throttled`, and memory with `free -m`.
 11. **Make the spare cards** (§10).
+
+### 9a What `check-pi.sh` checks
+
+Every setting this document relies on, so nobody has to remember them:
+
+- **Boot files:** `cmdline.txt` is one line with every token from §4, no `splash`,
+  console not on the panel, HDMI forced on, `panic=5`; `config.txt` has the splash off,
+  SPI on and the mcp2515 overlay.
+- **Start-up:** boots without the desktop, no login prompt on the panel, both services
+  enabled, the dashboard binary installed (and which version), the Qt EGLFS plugin
+  present, the flags include `--kiosk` and **not** `--simulate`.
+- **Power loss:** watchdog on, journal in RAM, no swap file, `overlayroot` installed,
+  root and boot partition read-only.
+- **Running now:** the dashboard is running (with its actual command line), how many
+  times it has restarted since boot, how long after the kernel it started; `can0` up,
+  listen-only, 500 kbit/s, error-active; no under-voltage or overheating since boot.
+
+It changes nothing, so it is safe to run any time, including in the car.
+
+### 9b Anything else that must be true every boot
+
+Not settings the scripts can make, but things that will stop the screen working:
+
+- **The crystal value in the mcp2515 overlay matches the HAT.** Wrong value: no error,
+  just a dead bus (`pi-setup.md` Stage 3).
+- **The HAT's jumper block is seated and tied.** It is the one connection inside the box
+  that can work loose (box brief, requirement 6).
+- **The panel mounting.** If it ends up upside down, set `QT_QPA_EGLFS_ROTATION=180` in
+  `dashboard.env` instead of turning anything in the dashboard code.
+- **Wi-Fi country.** Imager set it to Sweden (`cfg80211.ieee80211_regdom=SE` in
+  `cmdline.txt`). In Australia it should be `AU`
+  (`sudo raspi-config nonint do_wifi_country AU`, with the card writable). Only matters
+  for SSH in the pits.
+- **Card held in its slot** with tape (§7), and the image of the finished card kept
+  (§10).
+- **The app should never fall back to the simulator in the car** (§5). Until that is
+  fixed in the code, the launcher's wait for `can0` is the guard.
 
 ---
 
@@ -302,9 +417,18 @@ sudo dashboard-readonly off && sudo reboot
 # after it is back:
 cd ~/dashboard && git pull && ./deploy/pi/install-dashboard.sh
 sudo dashboard-readonly on && sudo reboot
+# after it is back:
+./deploy/pi/check-pi.sh
 ```
 
-Never leave it writable in the car. `dashboard-readonly status` says which it is.
+Never leave it writable in the car. `check-pi.sh` (or `dashboard-readonly status`) says
+which it is.
+
+**Update the operating system** (rarely, and never the week before an event): writable
+mode as above, then `sudo mount -o remount,rw /boot/firmware`, `sudo apt update && sudo apt
+full-upgrade`, reboot, rerun `sudo ./deploy/pi/setup-pi.sh`, then read-only again. A
+kernel update needs the boot partition, and the rerun puts back any boot setting an
+update changed.
 
 **Change a setting** (bitrate, listen-only, flags): the same, editing
 `/etc/solar-dashboard/dashboard.env` in the middle, then

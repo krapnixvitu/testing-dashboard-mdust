@@ -21,6 +21,10 @@ EnvironmentFile=/etc/solar-dashboard/dashboard.env
 RuntimeDirectory=solar-dashboard
 RuntimeDirectoryMode=0700
 Environment=XDG_RUNTIME_DIR=/run/solar-dashboard
+# The dashboard user has no home folder. Point Qt's caches (fonts, QML) at RAM, so
+# they never touch the card and never fail for want of a folder.
+Environment=HOME=/run/solar-dashboard
+Environment=XDG_CACHE_HOME=/run/solar-dashboard/cache
 ExecStart=/usr/local/lib/solar-dashboard/start-dashboard
 Restart=always
 RestartSec=1

@@ -6,32 +6,58 @@
 # and the boot partition is read-only. Everything still works, but nothing is ever
 # written to the card, so cutting power at any moment cannot corrupt it. Anything
 # changed while it is on is gone after the next power-off.
-# Off: a normal, writable system, for installing a new dashboard or updating.
+# Off: a normal, writable root, for installing a new dashboard or updating. The
+# boot partition stays read-only even then; the scripts that need it open it
+# themselves (for a kernel update: sudo mount -o remount,rw /boot/firmware).
 # Both take effect at the next reboot.
 set -euo pipefail
+
+BOOT=/boot/firmware
 
 status() {
     local now=writable
     [ "$(findmnt -n -o FSTYPE /)" = overlay ] && now="read-only (overlay)"
     echo "Root filesystem now: $now"
-    echo "Boot partition now:  $(findmnt -n -o OPTIONS /boot/firmware | cut -d, -f1)"
+    echo "Boot partition now:  $(findmnt -n -o OPTIONS "$BOOT" | cut -d, -f1)"
 }
 
 need_root() { [ "$(id -u)" -eq 0 ] || { echo "Run with sudo." >&2; exit 1; }; }
 
-has_fn() { grep -q "^$1()" "$(command -v raspi-config)"; }
+# raspi-config writes cmdline.txt and the initramfs on the boot partition.
+open_boot() {
+    if findmnt -n -o OPTIONS "$BOOT" | grep -qE '(^|,)ro(,|$)'; then
+        mount -o remount,rw "$BOOT"
+    fi
+}
+
+# Mount the boot partition read-only from now on. It is FAT, and Linux marks a FAT
+# partition "dirty" on the card every time it is mounted writable, so a writable
+# boot partition is written at every single boot even if nothing else touches it.
+boot_ro_in_fstab() {
+    if [ "$(findmnt -n -o FSTYPE /)" = overlay ]; then
+        return 0   # fstab changes now would land in RAM; done on the way in instead
+    fi
+    if ! awk -v b="$BOOT" '$2 == b { split($4, o, ","); for (i in o) if (o[i] == "ro") f = 1 } END { exit !f }' /etc/fstab; then
+        cp -n /etc/fstab /etc/fstab.before-dashboard || true
+        awk -v b="$BOOT" 'BEGIN { OFS = "\t" } $2 == b && $1 !~ /^#/ { $4 = $4 ",ro" } { print }' \
+            /etc/fstab > /etc/fstab.new && mv /etc/fstab.new /etc/fstab
+        echo "Boot partition set read-only in /etc/fstab"
+    fi
+}
 
 case "${1:-status}" in
     on)
         need_root
+        boot_ro_in_fstab
+        open_boot
         raspi-config nonint do_overlayfs 0
-        if has_fn enable_bootro; then raspi-config nonint enable_bootro; fi
         echo "Read-only on at the next boot. Reboot now: sudo reboot"
+        echo "Then check it: dashboard-readonly status   (or deploy/pi/check-pi.sh)"
         ;;
     off)
         need_root
+        open_boot
         raspi-config nonint do_overlayfs 1
-        if has_fn disable_bootro; then raspi-config nonint disable_bootro; fi
         echo "Writable at the next boot. Reboot now: sudo reboot"
         echo "Remember to turn it back on before the car drives."
         ;;

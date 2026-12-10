@@ -10,6 +10,7 @@ read-only so power cuts cannot corrupt it.
 | :-- | :-- | :-- |
 | `setup-pi.sh` | — (run once with sudo) | Installs everything below, hides boot output, boots without the desktop |
 | `install-dashboard.sh` | — (run after each update) | Builds a release binary into `/opt/solar-dashboard/` and restarts the service |
+| `check-pi.sh` | — (run any time) | Checks every setting and prints `ok` / `WARN` / `FAIL`. Changes nothing |
 | `dashboard-readonly` | `/usr/local/sbin/` | `on`, `off`, `status` for the read-only card |
 | `start-dashboard` | `/usr/local/lib/solar-dashboard/` | Waits for `can0`, sets up EGLFS, runs the app |
 | `can-up` | `/usr/local/lib/solar-dashboard/` | Bitrate, listen-only, bus-off recovery for `can0` |
